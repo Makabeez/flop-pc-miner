@@ -1,0 +1,15 @@
+{
+  "name": "flop-testnet-claim",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Claim the daily FLOP Testnet agent grant with your own keystore",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": { "claim": "node flop-claim.mjs", "dry-run": "node flop-claim.mjs --dry-run" },
+  "dependencies": {
+    "@polkadot/keyring": "13.5.9",
+    "@polkadot/util": "13.5.9",
+    "@polkadot/util-crypto": "13.5.9"
+  }
+}

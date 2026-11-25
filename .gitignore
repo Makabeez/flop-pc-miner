@@ -6,3 +6,8 @@ address
 .env*
 __pycache__/
 *.log
+node_modules/
+package-lock.json
+agent.json
+.pw
+*.keystore.json

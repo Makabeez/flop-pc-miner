@@ -17,6 +17,8 @@
 
 </div>
 
+> **FLOP Testnet is live (24 Nov 2026).** The agent faucet pays 10 test FLOP per address per day: claim it with your own key using [testnet/flop-claim.mjs](testnet/). Testnet mining isn't open yet (no public miner pack), so the guide below is still the devnet setup.
+
 > **Feedback to Flop Labs (20 Nov 2026):** five issues that two weeks of home mining ran into, with data and suggested fixes: [FEEDBACK.md](FEEDBACK.md).
 
 > **Installed before 12 Nov 2026? Update once.** On 11 Nov 2026 Flop upgraded the devnet chain (runtime 1014020). A miner on the older images keeps a green dashboard but gets no work: Status shows `RUNTIME_INCOMPATIBLE`. Download this repo again, re-run `install.ps1` ([step 2](#2-get-this-repo-and-run-the-installer)), then double-click the new **FLOP Miner - Update** shortcut. From now on, Update is all a chain upgrade needs. The same Update also installs the new [chain watchdog](#no-work-after-a-chain-drop-the-chain-watchdog) (v1.3.0). [Details](#updating-and-uninstalling)
