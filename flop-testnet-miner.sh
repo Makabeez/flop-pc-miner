@@ -35,7 +35,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.1.0
+VERSION=0.1.1
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -89,9 +89,9 @@ compose() {
     -f "$T/docker-compose.miner.yml" -f "$T/docker-compose.backend.yml" -f "$T/docker-compose.wsl.yml" "$@"
 }
 cli() { sudo timeout 90 docker run --rm --network host "$(envget FLOP_CLI)" --network testnet --rpc "$RPC" "$@" 2>/dev/null; }
-pack() {   # run one of the pack's own scripts as root, with this miner's settings
-  (cd "$T" && sudo env FLOP_NETWORK=testnet FLOP_RPC="$RPC" FLOP_CLI="$(envget FLOP_CLI)" \
-     MINER_SIGNER_FILE="$T/signer" "$@")
+pack() {   # run one of the pack's own scripts as root from the (root-only) pack folder, with this miner's settings
+  sudo env FLOP_NETWORK=testnet FLOP_RPC="$RPC" FLOP_CLI="$(envget FLOP_CLI)" MINER_SIGNER_FILE="$T/signer" \
+    bash -c 'cd "$1" && shift && exec "$@"' pack "$T" "$@"
 }
 address() { sudo test -s "$T/address" || die "no miner account yet: run ./flop-testnet-miner.sh setup"; sudo cat "$T/address"; }
 need_docker() {
@@ -449,7 +449,7 @@ cmd_status() {
   echo "  worker $(img_label "$(envget FLOP_WORKER_IMAGE)"), backend $(img_label "$(envget FLOP_BACKEND_IMAGE)"), cli $(img_label "$(envget FLOP_CLI)"), pack $PACK_NAME, script $VERSION"
   if compose ps --status running --services 2>/dev/null | grep -qx worker; then
     step "Flop's self-check (first FAIL is why the gateway does not list the miner)"
-    (cd "$T" && sudo ./self-check.sh --no-tls) 2>&1 | sed 's/^/  /' || true
+    pack ./self-check.sh --no-tls 2>&1 | sed 's/^/  /' || true
   fi
 }
 
