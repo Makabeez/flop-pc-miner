@@ -53,6 +53,7 @@ When the faucet is busy it answers `grant_pending` or times out. The script then
 | `address_cooldown` | This address already claimed in the last 24 h |
 | `ip_cooldown` | Your IP already claimed in the last 24 h (shared cloud IPs hit this often) |
 | `low_balance` / faucet status not `open` | The faucet is out of funds; retry later |
+| `agent_spend_missing` | Only the first grant is free: each next one needs the previous 10 FLOP spent on inference (`rolloverRequiresSpend`). On 26 Nov there was no public way to get a Testnet gateway credential, so claims stop at 10 FLOP until spending opens |
 | `grant_pending` after the retries | The faucet queue is long (20,000+ pending on 25 Nov); the grant may still land |
 | `claim_signature_invalid` | The faucet rejected the signature; the claim format may have changed |
 | `faucet is not on FLOP Testnet` | The script refuses to claim against the wrong network |

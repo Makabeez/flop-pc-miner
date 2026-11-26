@@ -149,6 +149,7 @@ async function officialClaim() {
     low_balance: 'the faucet is out of funds; retry later',
     claim_signature_invalid: 'signature rejected; the claim format may have changed, check flop-labs/network',
     grant_pending: 'the faucet is still processing this claim; it may land, check the explorer or run again later',
+    agent_spend_missing: 'the next grant needs the previous one spent through the Testnet gateway first (rolloverRequiresSpend); no public way to spend yet',
   };
   const code = body.code || body.reason || body.error || '';
   console.log(`not funded: HTTP ${r.status} ${JSON.stringify(body)}${hints[code] ? `  -> ${hints[code]}` : ''}`);
