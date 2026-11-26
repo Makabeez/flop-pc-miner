@@ -44,10 +44,11 @@ At the end it sets up the tunnel. It prints a Cloudflare link: open it in your W
 3. Back up the account, off this PC. Three files are the miner (`signer`, `session-keys/enclave.seed`, `audit-keys/evidence.key` in `/opt/flop-testnet`): losing them loses it, and anyone holding them controls it. `backup` packs them into one file encrypted with a passphrase you choose (AES-256, gpg), asks for the passphrase twice and checks the file opens, then you copy it to Windows and on to your cloud drive:
 
 ```powershell
-wsl -d flop-miner --cd ~ -- ./flop-testnet-miner.sh backup
-Copy-Item "\\wsl.localhost\flop-miner\home\$((wsl -d flop-miner -- whoami) -replace "`0",'')\flop-testnet-backup-*.tar.gpg" "$HOME\Downloads\"
-wsl -d flop-miner --cd ~ -- bash -lc "shred -u ~/flop-testnet-backup-*.tar.gpg"
+cd $HOME\Downloads\flop-pc-miner
+powershell -ExecutionPolicy Bypass -File .\windows\testnet-backup.ps1
 ```
+
+It brings the file to your Downloads folder through the WSL session, checks its SHA-256 on both sides, and only then deletes the copy inside Linux.
 
 Upload the file from Downloads to your cloud drive, then delete it from Downloads. To restore on a fresh setup: copy it into the distro, then `gpg -d flop-testnet-backup-….tar.gpg | sudo tar -xf - -C /opt/flop-testnet` before running setup.
 
