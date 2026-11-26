@@ -27,6 +27,10 @@
 #   ./flop-testnet-miner.sh down      stop worker, backend and tunnel
 #   ./flop-testnet-miner.sh update    newest official :stable images, decode policy re-check, restart
 #   ./flop-testnet-miner.sh retire    deregister on chain (sponsored stake returns to the sponsor)
+#   ./flop-testnet-miner.sh keepalive runs forever (the "FLOP Testnet Autostart" Windows task starts it): every
+#                                     10 min it starts the miner if it is down, and the first time only once the
+#                                     sponsor is open. `down` pauses it, `start` resumes it. Log: /opt/flop-testnet/keepalive.log
+#   ./flop-testnet-miner.sh backup    encrypted copy of the miner's secrets (passphrase), to keep off this PC
 #   ./flop-testnet-miner.sh version
 #
 # Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
@@ -35,7 +39,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.1.4
+VERSION=0.2.0
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -390,6 +394,7 @@ cmd_start() {
   local a st spend cap code
   sudo test -f "$T/miner.env" || die "run ./flop-testnet-miner.sh setup first"
   a=$(address)
+  sudo rm -f "$T/.paused"
   sudo test -f "$T/.gpu-ok-$(envget MODEL_HASH)-$(envget GPU_MEMORY_UTILIZATION)" || die "the GPU load test has not passed for this model: run setup"
   sudo test -s "$TUNNEL_DIR/creds.json" || die "no tunnel yet: ./flop-testnet-miner.sh tunnel"
 
@@ -453,9 +458,53 @@ cmd_start() {
 }
 
 cmd_down() {
+  sudo test -d "$T" && sudo touch "$T/.paused"   # keeps the autostart task from starting it again
   compose stop worker backend 2>/dev/null || true
   sudo systemctl stop "$TUNNEL_UNIT" 2>/dev/null || true
-  echo "stopped. Start again: ./flop-testnet-miner.sh start"
+  echo "stopped (autostart paused). Start again: ./flop-testnet-miner.sh start"
+}
+
+running() {
+  compose ps --status running --services 2>/dev/null | grep -qx worker && systemctl is-active -q "$TUNNEL_UNIT"
+}
+
+# Long-running loop for the Windows "FLOP Testnet Autostart" task (it also keeps WSL, and so Docker, alive).
+# Every 10 min: nothing if paused or running; otherwise `start`, which sponsors the first time only while the
+# sponsor is open and refuses (exit 3) otherwise. Runs as root (wsl -u root), so sudo never asks for a password.
+cmd_keepalive() {
+  local log="$T/keepalive.log" last="" st rc
+  sudo test -f "$T/miner.env" || die "run setup first"
+  klog() { echo "$(date -u +%FT%TZ) $*" | sudo tee -a "$log" >/dev/null; }
+  klog "keepalive started (script $VERSION)"
+  while true; do
+    if sudo test -f "$T/.paused"; then st=paused
+    elif running; then st=running
+    else
+      st=down; rc=0
+      ( cmd_start ) > >(sudo tee -a "$log" >/dev/null) 2>&1 || rc=$?
+      case $rc in 0) st=started ;; 3) st="waiting for the sponsor ($(sponsor_state | cut -d' ' -f1))" ;; *) st="start failed (exit $rc)" ;; esac
+    fi
+    # Log changes, plus a heartbeat every 6 h, so the log stays short.
+    if [ "$st" != "$last" ] || { [ "$((10#$(date +%M)))" -lt 10 ] && [ "$((10#$(date +%H) % 6))" = 0 ]; }; then klog "$st"; last=$st; fi
+    sleep 600
+  done
+}
+
+# Encrypted backup of what makes this miner this miner. AES-256 with your passphrase (gpg), written to your
+# Linux home; Windows reads it at \\wsl.localhost\flop-miner\home\<you>\. Keep it off this PC, then delete it here.
+cmd_backup() {
+  local a out
+  a=$(address)
+  command -v gpg >/dev/null || sudo apt-get install -y -qq gnupg >/dev/null
+  out="$HOME/flop-testnet-backup-${a:0:8}-$(date +%Y%m%d).tar.gpg"
+  echo "Choose a passphrase you will not lose: without it the backup cannot be opened."
+  (umask 077; sudo tar -C "$T" -cf - signer address session-keys/enclave.seed audit-keys/evidence.key \
+    | gpg --symmetric --cipher-algo AES256 --pinentry-mode loopback --no-symkey-cache --output "$out" --yes) \
+    || { rm -f "$out"; die "backup failed"; }
+  echo "Type the passphrase again to check the backup opens:"
+  gpg --quiet --pinentry-mode loopback --no-symkey-cache -d "$out" | tar -tf - >/dev/null \
+    || { rm -f "$out"; die "the backup did not open with that passphrase (typo?); it was deleted. Run backup again."; }
+  echo "written and checked: $out ($(stat -c %s "$out") bytes, encrypted)"
 }
 
 cmd_status() {
@@ -472,6 +521,9 @@ cmd_status() {
     '[.data[].id] | "  serves: \(join(", "))" + (if index($s) then "" else "  ($s not listed yet)" end)' 2>/dev/null || echo "  gateway unreachable"
   step "tunnel"; echo "  $TUNNEL_UNIT: $(systemctl is-active "$TUNNEL_UNIT" 2>/dev/null || true), https://$(envget SESSION_PUBLIC_HOST)/session/info -> $(public_code)"
   step "containers"; compose ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null || true
+  step "autostart"
+  if sudo test -f "$T/.paused"; then echo "  paused (FLOP Testnet - Start resumes it)"
+  else echo "  $(sudo tail -n 1 "$T/keepalive.log" 2>/dev/null || echo 'no keepalive log yet (task not installed or not started)')"; fi
   step "versions"
   echo "  worker $(img_label "$(envget FLOP_WORKER_IMAGE)"), backend $(img_label "$(envget FLOP_BACKEND_IMAGE)"), cli $(img_label "$(envget FLOP_CLI)"), pack $PACK_NAME, script $VERSION"
   if compose ps --status running --services 2>/dev/null | grep -qx worker; then
@@ -517,9 +569,11 @@ cmd_retire() {
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): define functions only
 case "${1:-}" in
   version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
-  setup|tunnel|start|up|status|logs|down|update|retire) ;;
-  *) sed -n '2,38p' "$0"; exit 1 ;;
+  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup) ;;
+  *) sed -n '2,39p' "$0"; exit 1 ;;
 esac
+# At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
+if [ "$1" = keepalive ]; then for _ in $(seq 1 24); do sudo docker info >/dev/null 2>&1 && break; sleep 5; done; fi
 need_docker
 case "$1" in
   setup)    cmd_setup ;;
@@ -530,4 +584,6 @@ case "$1" in
   down)     cmd_down ;;
   update)   cmd_update ;;
   retire)   cmd_retire ;;
+  keepalive) cmd_keepalive ;;
+  backup)   cmd_backup ;;
 esac

@@ -41,13 +41,15 @@ wsl -d flop-miner --cd ~ -- bash -lc "MINER_HOST=flop-miner.example.com ./flop-t
 
 At the end it sets up the tunnel. It prints a Cloudflare link: open it in your Windows browser, pick your domain and click **Authorize**. The script creates the tunnel, points the name at it, and then deletes the account certificate (running needs only the tunnel's own credentials).
 
-3. Back up the account offline. These three files are the miner; losing them loses it, and anyone holding them controls it:
+3. Back up the account, off this PC. Three files are the miner (`signer`, `session-keys/enclave.seed`, `audit-keys/evidence.key` in `/opt/flop-testnet`): losing them loses it, and anyone holding them controls it. `backup` packs them into one file encrypted with a passphrase you choose (AES-256, gpg), asks for the passphrase twice and checks the file opens, then you copy it to Windows and on to your cloud drive:
 
+```powershell
+wsl -d flop-miner --cd ~ -- ./flop-testnet-miner.sh backup
+Copy-Item "\\wsl.localhost\flop-miner\home\$((wsl -d flop-miner -- whoami) -replace "`0",'')\flop-testnet-backup-*.tar.gpg" "$HOME\Downloads\"
+wsl -d flop-miner --cd ~ -- bash -lc "shred -u ~/flop-testnet-backup-*.tar.gpg"
 ```
-/opt/flop-testnet/signer
-/opt/flop-testnet/session-keys/enclave.seed
-/opt/flop-testnet/audit-keys/evidence.key
-```
+
+Upload the file from Downloads to your cloud drive, then delete it from Downloads. To restore on a fresh setup: copy it into the distro, then `gpg -d flop-testnet-backup-….tar.gpg | sudo tar -xf - -C /opt/flop-testnet` before running setup.
 
 ## Start
 
@@ -66,6 +68,19 @@ The first time, it reads `https://faucet.flop.network/limits`. If the sponsor is
 
 Calibration then runs by itself: 64 jobs and at least 600 blocks. Keep the PC on until **FLOP Testnet - Status** shows an accepted calibration. After that you can stop and start it whenever you like; the sponsorship stays.
 
+## Autostart
+
+`windows/testnet-autostart.ps1` registers a **FLOP Testnet Autostart** task. At logon (and every 30 minutes if it isn't running) it runs `flop-testnet-miner.sh keepalive` in the distro, without a window. Every 10 minutes the loop starts the miner if it is down. Before the first sponsorship it runs `start` only while the sponsor is open, which is the same check as by hand, so it is safe to leave on while you wait. After that it brings the miner back after every reboot. **FLOP Testnet - Stop** pauses it, **FLOP Testnet - Start** resumes it.
+
+```powershell
+cd $HOME\Downloads\flop-pc-miner
+powershell -ExecutionPolicy Bypass -File .\windows\testnet-autostart.ps1           # install or update
+powershell -ExecutionPolicy Bypass -File .\windows\testnet-autostart.ps1 -Remove   # remove
+wsl -d flop-miner -- sudo tail /opt/flop-testnet/keepalive.log                     # what it did
+```
+
+It warns if a devnet autopilot task is still enabled: that one would put the devnet miner back on the GPU.
+
 ## Daily use
 
 | Command | Shortcut | What it does |
@@ -76,6 +91,8 @@ Calibration then runs by itself: 64 jobs and at least 600 blocks. Keep the PC on
 | `./flop-testnet-miner.sh down` | FLOP Testnet - Stop | stop worker, backend and tunnel |
 | `./flop-testnet-miner.sh update` | | newest official images, decode policy re-check, GPU test, restart |
 | `./flop-testnet-miner.sh retire` | | deregister on chain; the sponsored stake goes back to the sponsor |
+| `./flop-testnet-miner.sh backup` | | encrypted backup of the miner's secrets |
+| `./flop-testnet-miner.sh keepalive` | (Autostart task) | the autostart loop |
 
 `status` runs Flop's `self-check.sh`. Its first FAIL line is the reason the gateway doesn't list your miner.
 
