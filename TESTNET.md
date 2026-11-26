@@ -92,7 +92,7 @@ Pass them in front of `setup` (they're saved):
 
 | Problem | Fix |
 |---|---|
-| Setup stops at the GPU load test with a KV cache or memory error | Free GPU memory (close games and browsers using the GPU), then `GPU_UTIL=0.93 … setup`. If it still fails, use `MODEL=1.7b`. Nothing was sponsored, so this costs nothing. |
+| Setup stops at the GPU load test: `Free memory on device … is less than desired GPU memory utilization` | Windows programs hold GPU memory (the RTX 5080 test PC had 4 GB in use by the desktop and apps). Run `nvidia-smi` in Windows PowerShell to see which, close them or turn off their hardware acceleration, then run setup again. Lowering `GPU_UTIL` doesn't help Qwen3-4B: its weights plus one full 40,960-token context need ~14.3 GiB free. Otherwise use `MODEL=1.7b` (~9.3 GB). Nothing was sponsored, so this costs nothing. |
 | `start` says the sponsor is not taking new miners | Its budget or its cap on miners still calibrating is used up. Wait and try later. |
 | `sponsor refused … 403` | The address is listed for another role, or a grant problem: read the printed `next:` lines. |
 | Tunnel: `could not point … at the tunnel` | A DNS record with that name already exists in Cloudflare. Delete it, then `./flop-testnet-miner.sh tunnel`. |

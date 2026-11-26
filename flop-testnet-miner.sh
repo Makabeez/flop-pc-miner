@@ -35,7 +35,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.1.1
+VERSION=0.1.2
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -101,6 +101,25 @@ need_docker() {
 gpu_mib() {
   local smi; smi=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi)
   "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -dc 0-9
+}
+gpu_free_mib() {
+  local smi; smi=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi)
+  "$smi" --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -dc 0-9
+}
+# vLLM refuses to start unless free GPU memory >= GPU_MEMORY_UTILIZATION x total. Wait up to 60 s (a stopped
+# container takes a few seconds to release its memory), then explain what is holding the rest.
+gpu_room() {
+  local util total need free
+  util=$(envget GPU_MEMORY_UTILIZATION); total=$(gpu_mib)
+  need=$(awk -v u="${util:-0.9}" -v t="$total" 'BEGIN { printf "%d", u * t + 0.999 }')
+  for _ in $(seq 1 12); do free=$(gpu_free_mib); [ "${free:-0}" -ge "$need" ] && break; sleep 5; done
+  echo "  GPU memory free: ${free:-?} MiB, needed: $need MiB ($util x $total)"
+  [ "${free:-0}" -ge "$need" ] && return 0
+  echo "  Something else holds $(( total - ${free:-0} )) MiB of GPU memory. On Windows, run nvidia-smi in PowerShell to see"
+  echo "  which programs: browsers, Discord, Steam, games and wallpaper apps are the usual ones. Close them (or turn off"
+  echo "  their hardware acceleration) and run this again. Lowering GPU_UTIL does not help: $(envget MODEL_NAME) needs"
+  echo "  this much for its weights plus one full 40,960-token context. A smaller model: MODEL=1.7b (needs ~9.3 GB)."
+  return 1
 }
 backend_ready() {
   compose exec -T backend python3 -c 'import os, urllib.request as u; u.urlopen(u.Request("http://127.0.0.1:8000/health", headers={"Authorization": "Bearer " + os.environ["INFERENCE_API_KEY"]}), timeout=5)' >/dev/null 2>&1
@@ -259,7 +278,7 @@ cmd_setup() {
   compose config -q || die "the compose files did not validate"
 
   step "GPU load test (before any sponsorship)"
-  gpu_test || die "the model did not load on this GPU. Try GPU_UTIL=0.93 ./flop-testnet-miner.sh setup, or MODEL=1.7b"
+  gpu_test || die "the model did not load on this GPU (see above). Nothing was sponsored."
 
   if ! sudo test -s "$TUNNEL_DIR/creds.json" || [ "$(sudo sed -n 's/^  - hostname: //p' "$TUNNEL_DIR/config.yml" 2>/dev/null)" != "$host" ]; then
     cmd_tunnel
@@ -273,6 +292,7 @@ cmd_setup() {
 gpu_test() {
   sudo test -f "$T/.gpu-ok-$(envget MODEL_HASH)-$(envget GPU_MEMORY_UTILIZATION)" && { echo "  passed before for this model and setting"; return 0; }
   stop_devnet
+  gpu_room || return 1
   compose up -d backend
   for _ in $(seq 1 120); do
     if backend_ready; then
@@ -407,6 +427,7 @@ cmd_start() {
   echo "  https://$(envget SESSION_PUBLIC_HOST) -> 127.0.0.1:$PORT"
 
   step "backend (model on the GPU)"
+  compose ps --status running --services 2>/dev/null | grep -qx backend || gpu_room || die "not enough free GPU memory (see above)"
   compose up -d backend
   for _ in $(seq 1 120); do backend_ready && break; sleep 5; done
   backend_ready || { compose logs --tail 25 backend; die "backend not ready after 10 min"; }
