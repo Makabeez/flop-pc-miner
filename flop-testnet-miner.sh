@@ -35,7 +35,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.1.2
+VERSION=0.1.3
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -152,11 +152,15 @@ pin_stable() {
   [[ "$pinned" =~ ^ghcr\.io/flop-labs/flop-core/[a-z-]+@sha256:[0-9a-f]{64}$ ]] || die "no digest for $ref"
   echo "$pinned"
 }
+devnet_running() { sudo docker ps --format '{{.Names}}' | grep -E '^flop-miner-(worker|backend)-1$' || true; }
 stop_devnet() {
-  if sudo docker ps --format '{{.Names}}' | grep -q '^flop-miner-\(worker\|backend\)-1$'; then
-    echo "stopping the devnet miner (it shares the GPU): ./flop-miner.sh up starts it again"
-    sudo docker stop -t 30 flop-miner-worker-1 flop-miner-backend-1 >/dev/null 2>&1 || true
-    sudo systemctl stop flop-tunnel 2>/dev/null || true
+  [ -n "$(devnet_running)" ] || return 0
+  echo "  stopping the devnet miner (it shares the GPU): ./flop-miner.sh up starts it again"
+  sudo docker stop -t 30 flop-miner-worker-1 flop-miner-backend-1 >/dev/null 2>&1 || true
+  sudo systemctl stop flop-tunnel 2>/dev/null || true
+  sleep 10
+  if [ -n "$(devnet_running)" ]; then
+    die "the devnet miner is running again right after it was stopped ($(devnet_running | tr '\n' ' ')). Something restarts it: a Windows scheduled task or an open \"FLOP Miner - Start\" window. Stop that first."
   fi
 }
 
