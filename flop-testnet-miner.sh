@@ -35,7 +35,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.1.3
+VERSION=0.1.4
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -58,17 +58,19 @@ step() { printf '\n== %s\n' "$*"; }
 # FLOOR: GPU memory in MiB as nvidia-smi reports it, by the pack's own rule: (weights + KV cache for one
 # full 40,960-token context) / 0.9. Qwen3-8B's 23,774 is Flop's figure; the others use the same formula
 # with the on-chain weight size and the model's config (layers x 8 KV heads x 128 dims x 2 x 2 bytes).
+# UTIL: default GPU_MEMORY_UTILIZATION. vLLM wants that share of the whole card free at start, so a small
+# model asks for less (Qwen3-1.7B: 0.65 = ~10.6 GB, room for its ~9.4 GB) and leaves the rest to Windows.
 model_pins() {
   case "$1" in
     4b)   M_NAME=Qwen/Qwen3-4B   M_SLUG=qwen/qwen3-4b   M_DIR=qwen3-4b
           M_HASH=0xf2a08aee12ffc0695999ece482a09fc85dd3d6abed479ea7445533f42cc4da21
-          M_REV=1cfa9a7208912126459214e8b04321603b3df60c M_FLOOR=14942 ;;
+          M_REV=1cfa9a7208912126459214e8b04321603b3df60c M_FLOOR=14942 M_UTIL=0.9 ;;
     1.7b) M_NAME=Qwen/Qwen3-1.7B M_SLUG=qwen/qwen3-1.7b M_DIR=qwen3-1.7b
           M_HASH=0x263622e42364eb7f21c7442027822c67cb37bb424232eff0803a0e9394e7d087
-          M_REV=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e M_FLOOR=9301 ;;
+          M_REV=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e M_FLOOR=9301 M_UTIL=0.65 ;;
     8b)   M_NAME=Qwen/Qwen3-8B   M_SLUG=qwen/qwen3-8b   M_DIR=qwen3-8b
           M_HASH=0x2dc476dabd39fb86d216e04f3c50313a22fa9e5bfa65f8e236557c30ddfaba55
-          M_REV=b968826d9c46dd6066d109eabc6255188de91218 M_FLOOR=23774 ;;
+          M_REV=b968826d9c46dd6066d109eabc6255188de91218 M_FLOOR=23774 M_UTIL=0.9 ;;
     *) die "MODEL must be 4b, 1.7b or 8b (got: $1)" ;;
   esac
 }
@@ -115,10 +117,10 @@ gpu_room() {
   for _ in $(seq 1 12); do free=$(gpu_free_mib); [ "${free:-0}" -ge "$need" ] && break; sleep 5; done
   echo "  GPU memory free: ${free:-?} MiB, needed: $need MiB ($util x $total)"
   [ "${free:-0}" -ge "$need" ] && return 0
-  echo "  Something else holds $(( total - ${free:-0} )) MiB of GPU memory. On Windows, run nvidia-smi in PowerShell to see"
-  echo "  which programs: browsers, Discord, Steam, games and wallpaper apps are the usual ones. Close them (or turn off"
-  echo "  their hardware acceleration) and run this again. Lowering GPU_UTIL does not help: $(envget MODEL_NAME) needs"
-  echo "  this much for its weights plus one full 40,960-token context. A smaller model: MODEL=1.7b (needs ~9.3 GB)."
+  echo "  Something else holds $(( total - ${free:-0} )) MiB of GPU memory: the devnet miner if it runs, or Windows programs"
+  echo "  (browsers, Discord, Steam, games, overlays; nvidia-smi in PowerShell lists them). Close them, or turn off their"
+  echo "  hardware acceleration, and run this again."
+  [ "$(envget FLOP_PC_MODEL)" = 1.7b ] || echo "  Or use the smaller model, which leaves ~5 GB to Windows: MODEL=1.7b"
   return 1
 }
 backend_ready() {
@@ -236,7 +238,7 @@ cmd_setup() {
   envset MODEL_PRECISION BF16; envset TOPLOC_PRECISION bf16
   envset SESSION_BIND_IP 127.0.0.1; envset SESSION_HOST_PORT "$PORT"
   envset SESSION_PUBLIC_HOST "$host"
-  envset GPU_MEMORY_UTILIZATION "${GPU_UTIL:-$(envget GPU_MEMORY_UTILIZATION | grep . || echo 0.9)}"
+  envset GPU_MEMORY_UTILIZATION "${GPU_UTIL:-$M_UTIL}"
   envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
   [[ "$(envget INFERENCE_API_KEY)" =~ ^[0-9a-f]{64}$ ]] || envset INFERENCE_API_KEY "$(openssl rand -hex 32)"
   [[ "$(envget SESSION_AUTH_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || envset SESSION_AUTH_TOKEN "$(openssl rand -hex 32)"

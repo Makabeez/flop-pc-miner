@@ -16,7 +16,7 @@
 
 | `MODEL=` | Model | GPU memory needed | Cards |
 |---|---|---|---|
-| `1.7b` | Qwen3-1.7B | 9,301 MiB | 12 GB and up |
+| `1.7b` | Qwen3-1.7B | 9,301 MiB (uses 65% of a 16 GB card, leaving ~5 GB to Windows) | 12 GB and up, or a 16 GB card you also use day to day |
 | `4b` (default) | Qwen3-4B | 14,942 MiB | 16 GB (RTX 4080/5080, 4060 Ti 16 GB) and up |
 | `8b` | Qwen3-8B (the pack's default) | 23,774 MiB | 24 GB (RTX 3090/4090) and up |
 
