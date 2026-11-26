@@ -1,0 +1,107 @@
+# Mine FLOP Testnet on a home PC
+
+`flop-testnet-miner.sh` runs Flop's official Testnet miner pack (`flop-miner-pack-testnet-20261126`) in the same `flop-miner` WSL distro as the devnet miner, and adds what a home PC needs:
+
+- **A model that fits your card.** The pack's default, Qwen3-8B, needs a 24 GB GPU. This script defaults to **Qwen3-4B**, which fits a 16 GB card, and also offers Qwen3-1.7B and Qwen3-8B. All three are Verified on Testnet with a decode policy the chain allowlists (checked 26 Nov 2026).
+- **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
+- **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
+
+> **Status, 26 Nov 2026:** v0.1.0. These parts were tested: the pack download and SHA-256 check, account creation, the settings, decode-policy resolution against the live chain for Qwen3-4B, the model hash check, Compose validation and sponsor request signing. It has **not yet run end to end on a GPU**: the first real run is on the author's RTX 5080. Test FLOP has no value. Scoring starts at a block Flop hasn't announced, and nothing before it counts.
+
+## What you need
+
+- The devnet setup from the [README](README.md) up to step 3 (`flop-miner` distro with Docker and the NVIDIA toolkit). You don't have to run the devnet miner.
+- A domain managed in your Cloudflare account (the free plan is fine). The miner gets a name on it, for example `flop-miner.example.com`.
+- A GPU with enough memory for the model, as `nvidia-smi` reports it:
+
+| `MODEL=` | Model | GPU memory needed | Cards |
+|---|---|---|---|
+| `1.7b` | Qwen3-1.7B | 9,301 MiB | 12 GB and up |
+| `4b` (default) | Qwen3-4B | 14,942 MiB | 16 GB (RTX 4080/5080, 4060 Ti 16 GB) and up |
+| `8b` | Qwen3-8B (the pack's default) | 23,774 MiB | 24 GB (RTX 3090/4090) and up |
+
+The figures follow the pack's own rule: weights plus the KV cache for one full 40,960-token context, divided by the default `GPU_MEMORY_UTILIZATION` of 0.9.
+
+A note on traffic: rewards follow work actually served, and on 26 Nov the Testnet gateway routed only Qwen3-8B and Qwen3-14B. A 4B or 1.7B miner calibrates and gets listed, but it may get little traffic until agents ask for those models.
+
+## Install
+
+1. Get the latest repo (`git pull` in your copy, or download the ZIP again) and re-run the installer. It now also copies `flop-testnet-miner.sh` and adds three **FLOP Testnet** shortcuts:
+
+```powershell
+cd $HOME\Downloads\flop-pc-miner
+powershell -ExecutionPolicy Bypass -File .\windows\install.ps1
+```
+
+2. Set it up with your public name. This downloads the pack, creates a new Testnet account, pulls the images (about 23 GB for the backend the first time), downloads the model and checks it against the chain, then loads it on your GPU once to prove it fits:
+
+```powershell
+wsl -d flop-miner --cd ~ -- bash -lc "MINER_HOST=flop-miner.example.com ./flop-testnet-miner.sh setup"
+```
+
+At the end it sets up the tunnel. It prints a Cloudflare link: open it in your Windows browser, pick your domain and click **Authorize**. The script creates the tunnel, points the name at it, and then deletes the account certificate (running needs only the tunnel's own credentials).
+
+3. Back up the account offline. These three files are the miner; losing them loses it, and anyone holding them controls it:
+
+```
+/opt/flop-testnet/signer
+/opt/flop-testnet/session-keys/enclave.seed
+/opt/flop-testnet/audit-keys/evidence.key
+```
+
+## Start
+
+Double-click **FLOP Testnet - Start**, or:
+
+```powershell
+wsl -d flop-miner --cd ~ -- ./flop-testnet-miner.sh start
+```
+
+The first time, it reads `https://faucet.flop.network/limits`. If the sponsor isn't `open` (or has no spendable FLOP), it stops with exit code 3 and starts or signs nothing: try again later, never in a loop. When the sponsor is open it:
+
+1. stops the devnet miner if it runs (they share the GPU),
+2. asks the sponsor to register the miner and post its stake (about 35,000 test FLOP, locked, plus 250 FLOP for fees),
+3. starts the tunnel, the model backend and the worker,
+4. checks that `https://<your name>/session/info` answers 401 without the token, as it should.
+
+Calibration then runs by itself: 64 jobs and at least 600 blocks. Keep the PC on until **FLOP Testnet - Status** shows an accepted calibration. After that you can stop and start it whenever you like; the sponsorship stays.
+
+## Daily use
+
+| Command | Shortcut | What it does |
+|---|---|---|
+| `./flop-testnet-miner.sh start` | FLOP Testnet - Start | sponsor if needed, then start everything |
+| `./flop-testnet-miner.sh status` | FLOP Testnet - Status | registration, stake, calibration, sponsor, gateway catalog, tunnel, and Flop's own self-check |
+| `./flop-testnet-miner.sh logs` | (Start follows it) | worker log |
+| `./flop-testnet-miner.sh down` | FLOP Testnet - Stop | stop worker, backend and tunnel |
+| `./flop-testnet-miner.sh update` | | newest official images, decode policy re-check, GPU test, restart |
+| `./flop-testnet-miner.sh retire` | | deregister on chain; the sponsored stake goes back to the sponsor |
+
+`status` runs Flop's `self-check.sh`. Its first FAIL line is the reason the gateway doesn't list your miner.
+
+## Settings
+
+Pass them in front of `setup` (they're saved):
+
+- `MINER_HOST=name.example.com`: the public name (required the first time).
+- `MODEL=4b|1.7b|8b`: the model (default `4b`).
+- `GPU_UTIL=0.9`: share of GPU memory the backend may use.
+- `WORKER_NAME=…`: your public label.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| Setup stops at the GPU load test with a KV cache or memory error | Free GPU memory (close games and browsers using the GPU), then `GPU_UTIL=0.93 … setup`. If it still fails, use `MODEL=1.7b`. Nothing was sponsored, so this costs nothing. |
+| `start` says the sponsor is not taking new miners | Its budget or its cap on miners still calibrating is used up. Wait and try later. |
+| `sponsor refused … 403` | The address is listed for another role, or a grant problem: read the printed `next:` lines. |
+| Tunnel: `could not point … at the tunnel` | A DNS record with that name already exists in Cloudflare. Delete it, then `./flop-testnet-miner.sh tunnel`. |
+| `tunnel … exists but its credentials are not on this PC` | Delete that tunnel in Cloudflare (Zero Trust > Networks > Tunnels), then `./flop-testnet-miner.sh tunnel`. |
+| Public check doesn't answer 401 | `sudo journalctl -u flop-testnet-tunnel -n 30` and `./flop-testnet-miner.sh logs`. |
+
+## Security
+
+- The pack is used only if its SHA-256 matches the value Flop publishes (`2d9a2046…7e41b8b`). It isn't signed, so that hash is the only integrity check.
+- Images are Flop's official `ghcr.io/flop-labs/flop-core` `:stable` images, pinned by digest at setup and update, so a restart never changes what runs.
+- The model's Hugging Face revision is checked against the on-chain hash before downloading (`flop model preflight`). The backend and worker re-measure every file at each start.
+- Secrets live in `/opt/flop-testnet`, root-only. The tunnel's credentials are only readable by the tunnel service, which forwards one hostname to `127.0.0.1:8646` and nothing else.

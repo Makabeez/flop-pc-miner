@@ -1,8 +1,9 @@
 <#
   flop-pc-miner - Windows installer / updater (https://github.com/Makabeez/flop-pc-miner, MIT)
 
-  Copies flop-miner.sh and flop-dash.py into the "flop-miner" WSL distro and puts the
-  Start / Stop / Status / Update / Dashboard / Widget shortcuts on your Desktop. Run it again any time to update.
+  Copies flop-miner.sh, flop-dash.py and flop-testnet-miner.sh into the "flop-miner" WSL distro and puts
+  the devnet Start / Stop / Status / Update / Dashboard / Widget and the Testnet Start / Stop / Status
+  shortcuts on your Desktop. Run it again any time to update.
   It does not download anything and does not need administrator rights.
 
   Run from the repo folder, in a normal PowerShell window:
@@ -41,10 +42,11 @@ function Copy-ToDistro([string]$Src, [string]$Dest, [string]$Mode) {
 Write-Host "`nCopying scripts into $Distro (sha1 of what landed):"
 Copy-ToDistro (Join-Path $Root 'flop-miner.sh') 'flop-miner.sh' '755'
 Copy-ToDistro (Join-Path $Root 'flop-dash.py')  'flop-dash.py'  '644'
+Copy-ToDistro (Join-Path $Root 'flop-testnet-miner.sh') 'flop-testnet-miner.sh' '755'
 
 # 4. Desktop shortcuts
 $desktop = [Environment]::GetFolderPath('Desktop')
-Get-ChildItem (Join-Path $PSScriptRoot 'FLOP Miner - *.cmd') | ForEach-Object {
+Get-ChildItem $PSScriptRoot -Filter 'FLOP * - *.cmd' | ForEach-Object {
   Copy-Item $_.FullName (Join-Path $desktop $_.Name) -Force
   Unblock-File (Join-Path $desktop $_.Name)
   Write-Host "  Desktop\$($_.Name)"

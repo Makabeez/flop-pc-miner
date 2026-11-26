@@ -1,0 +1,506 @@
+#!/usr/bin/env bash
+# flop-testnet-miner.sh — FLOP Testnet GPU miner on a Windows PC, in the same WSL2 distro "flop-miner" as
+# flop-miner.sh (run `./flop-miner.sh prereqs` there first). https://github.com/Makabeez/flop-pc-miner (MIT)
+#
+# It runs Flop's official Testnet miner pack unchanged and adds what a home PC needs:
+#   - a model that fits the card: the pack's default Qwen3-8B needs a 24 GB GPU; MODEL=4b (default here)
+#     serves Qwen3-4B on a 16 GB card, MODEL=1.7b needs ~9.3 GB, MODEL=8b is the pack's own choice;
+#   - a named Cloudflare tunnel on your own hostname (Testnet refuses quick tunnels: the gateway loses a
+#     miner whose address changes), so no open ports and no inbound traffic to your network;
+#   - a GPU load test before any sponsorship, and sponsorship only while the sponsor reports "open",
+#     because an automatically sponsored miner that does not calibrate within 12 h loses its stake.
+#
+# Trust model:
+#   - Pack: https://flop.network/releases/cli/<pack>, accepted only if its SHA-256 equals PACK_SHA256
+#     below (the value Flop publishes in docs.flop.network/docs/run-miner; the pack is not signed).
+#   - Images: ghcr.io/flop-labs/flop-core/{cli,miner-worker,miner-vllm-toploc}:stable, pinned by digest at
+#     setup/update so a restart never silently changes what runs.
+#   - Model: Hugging Face revision checked against the on-chain hash with `flop model preflight` before the
+#     download; the backend and worker re-measure every file against the chain at each start.
+#   - Secrets (miner seed, session seed, audit key, tokens) stay in /opt/flop-testnet, root-only.
+#
+#   ./flop-testnet-miner.sh setup     once: pack, account, images, model, GPU load test, tunnel
+#   ./flop-testnet-miner.sh tunnel    (re)create the named tunnel for MINER_HOST (setup runs it the first time)
+#   ./flop-testnet-miner.sh start     sponsor if needed (only when the sponsor is open), then start mining
+#   ./flop-testnet-miner.sh status    registration, stake, calibration, sponsor, tunnel, Flop's self-check
+#   ./flop-testnet-miner.sh logs      follow the worker log (Ctrl+C leaves the log; mining continues)
+#   ./flop-testnet-miner.sh down      stop worker, backend and tunnel
+#   ./flop-testnet-miner.sh update    newest official :stable images, decode policy re-check, restart
+#   ./flop-testnet-miner.sh retire    deregister on chain (sponsored stake returns to the sponsor)
+#   ./flop-testnet-miner.sh version
+#
+# Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
+# Cloudflare account, required the first time), MODEL=4b|1.7b|8b, WORKER_NAME=<public label>, GPU_UTIL=0.9.
+# Test FLOP has no value; scoring starts at a block Flop has not announced yet. The devnet miner and this
+# one share the GPU: `start` stops the devnet stack first.
+set -euo pipefail
+
+VERSION=0.1.0
+T=/opt/flop-testnet
+PACK_NAME=flop-miner-pack-testnet-20261126
+PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
+PACK_SHA256=2d9a2046286fe84ad75f33cb1a9586c8c1977efec7c50e3a9a31aa7167e41b8b
+GENESIS=0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800
+RPC=wss://testnet.flop.network
+FAUCET=https://faucet.flop.network
+GATEWAY=https://gateway.testnet.flop.network
+EXPLORER=https://testnet.flopscan.io
+PORT=8646                       # loopback session port; 8645 stays free for the devnet miner
+WORKER_FLOOR=0.1.488            # the pack refuses older workers
+TUNNEL_UNIT=flop-testnet-tunnel
+TUNNEL_DIR=/etc/flop-testnet-tunnel
+
+die()  { echo "error: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*"; }
+
+# Models registered and Verified on Testnet with an allowlisted decode policy (checked 26 Nov 2026).
+# REV: the Hugging Face commit whose files reproduce HASH (`flop model preflight` confirmed all three).
+# FLOOR: GPU memory in MiB as nvidia-smi reports it, by the pack's own rule: (weights + KV cache for one
+# full 40,960-token context) / 0.9. Qwen3-8B's 23,774 is Flop's figure; the others use the same formula
+# with the on-chain weight size and the model's config (layers x 8 KV heads x 128 dims x 2 x 2 bytes).
+model_pins() {
+  case "$1" in
+    4b)   M_NAME=Qwen/Qwen3-4B   M_SLUG=qwen/qwen3-4b   M_DIR=qwen3-4b
+          M_HASH=0xf2a08aee12ffc0695999ece482a09fc85dd3d6abed479ea7445533f42cc4da21
+          M_REV=1cfa9a7208912126459214e8b04321603b3df60c M_FLOOR=14942 ;;
+    1.7b) M_NAME=Qwen/Qwen3-1.7B M_SLUG=qwen/qwen3-1.7b M_DIR=qwen3-1.7b
+          M_HASH=0x263622e42364eb7f21c7442027822c67cb37bb424232eff0803a0e9394e7d087
+          M_REV=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e M_FLOOR=9301 ;;
+    8b)   M_NAME=Qwen/Qwen3-8B   M_SLUG=qwen/qwen3-8b   M_DIR=qwen3-8b
+          M_HASH=0x2dc476dabd39fb86d216e04f3c50313a22fa9e5bfa65f8e236557c30ddfaba55
+          M_REV=b968826d9c46dd6066d109eabc6255188de91218 M_FLOOR=23774 ;;
+    *) die "MODEL must be 4b, 1.7b or 8b (got: $1)" ;;
+  esac
+}
+
+: "${USER:=$(id -un)}"
+[ "${WSL_DISTRO_NAME:-}" = flop-miner ] || [ "${ALLOW_ANY_HOST:-0}" = 1 ] \
+  || die "run this inside the flop-miner WSL distro (this is: ${WSL_DISTRO_NAME:-not WSL})"
+
+# --- helpers (the env file and every secret are root-owned, so reads and writes go through sudo) -------
+envget() { sudo sed -n "s/^$1=//p" "$T/miner.env" 2>/dev/null | tail -n 1; }
+envset() {
+  [[ "$2" != *'|'* && "$2" != *'&'* && "$2" != *$'\n'* ]] || die "unexpected characters in $1"
+  if sudo grep -q "^$1=" "$T/miner.env"; then sudo sed -i "s|^$1=.*|$1=$2|" "$T/miner.env"
+  else echo "$1=$2" | sudo tee -a "$T/miner.env" >/dev/null; fi
+}
+compose() {
+  sudo docker compose --project-directory "$T" --env-file "$T/miner.env" \
+    -f "$T/docker-compose.miner.yml" -f "$T/docker-compose.backend.yml" -f "$T/docker-compose.wsl.yml" "$@"
+}
+cli() { sudo timeout 90 docker run --rm --network host "$(envget FLOP_CLI)" --network testnet --rpc "$RPC" "$@" 2>/dev/null; }
+pack() {   # run one of the pack's own scripts as root, with this miner's settings
+  (cd "$T" && sudo env FLOP_NETWORK=testnet FLOP_RPC="$RPC" FLOP_CLI="$(envget FLOP_CLI)" \
+     MINER_SIGNER_FILE="$T/signer" "$@")
+}
+address() { sudo test -s "$T/address" || die "no miner account yet: run ./flop-testnet-miner.sh setup"; sudo cat "$T/address"; }
+need_docker() {
+  command -v docker >/dev/null || die "Docker is not installed in this distro: run ./flop-miner.sh prereqs first"
+  sudo docker info >/dev/null 2>&1 || die "Docker is not running: sudo systemctl start docker"
+}
+gpu_mib() {
+  local smi; smi=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi)
+  "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -n 1 | tr -dc 0-9
+}
+backend_ready() {
+  compose exec -T backend python3 -c 'import os, urllib.request as u; u.urlopen(u.Request("http://127.0.0.1:8000/health", headers={"Authorization": "Bearer " + os.environ["INFERENCE_API_KEY"]}), timeout=5)' >/dev/null 2>&1
+}
+registered() {
+  cli miner status "$(address)" --json | jq -e '.registered == true' >/dev/null 2>&1
+}
+sponsor_state() {   # prints "<status> <spendable FLOP> <uncalibrated>/<max>"
+  curl -fsS --proto '=https' -m 20 "$FAUCET/limits" \
+    | jq -r '.sponsor.miner | "\(.status) \(.spendableFlop) \(.automatic.uncalibrated // "?")/\(.automatic.max // "?")"' 2>/dev/null \
+    || echo "unreachable - -"
+}
+# Refuse to sign anything unless the RPC serves FLOP Testnet's block zero.
+check_genesis() {
+  local g; g=$(curl -fsS --proto '=https' -m 20 -H 'Content-Type: application/json' \
+    -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "${RPC/wss:/https:}" | jq -r '.result // empty' 2>/dev/null || true)
+  [ "$g" = "$GENESIS" ] || die "$RPC serves genesis ${g:-?}, not FLOP Testnet's $GENESIS"
+}
+public_code() { curl -s -o /dev/null -m 20 -w '%{http_code}' "https://$(envget SESSION_PUBLIC_HOST)/session/info" || true; }
+img_label() { sudo docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.version\"}}" "$1" 2>/dev/null || true; }
+# Write stdin to a new root-only file: created empty with mode 600 first, so the secret is never readable.
+new_secret() { sudo install -o root -g root -m 600 /dev/null "$1" && sudo tee "$1" >/dev/null; }
+ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]; }
+# Pull an official :stable image and print it pinned by the digest the registry served.
+pin_stable() {
+  local ref="ghcr.io/flop-labs/flop-core/$1:stable" pinned
+  sudo docker pull -q "$ref" >/dev/null || die "cannot pull $ref"
+  pinned=$(sudo docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" \
+           | grep "^ghcr.io/flop-labs/flop-core/$1@sha256:" | head -n 1)
+  [[ "$pinned" =~ ^ghcr\.io/flop-labs/flop-core/[a-z-]+@sha256:[0-9a-f]{64}$ ]] || die "no digest for $ref"
+  echo "$pinned"
+}
+stop_devnet() {
+  if sudo docker ps --format '{{.Names}}' | grep -q '^flop-miner-\(worker\|backend\)-1$'; then
+    echo "stopping the devnet miner (it shares the GPU): ./flop-miner.sh up starts it again"
+    sudo docker stop -t 30 flop-miner-worker-1 flop-miner-backend-1 >/dev/null 2>&1 || true
+    sudo systemctl stop flop-tunnel 2>/dev/null || true
+  fi
+}
+
+write_wsl_override() {
+  # WSL's own link can be smaller than Docker's default 1500-byte packets (1280 on the test PC); without
+  # matching it, TLS/WebSocket connections from the miner network stall and drop (websocket 1006).
+  sudo tee "$T/docker-compose.wsl.yml" >/dev/null <<'EOF'
+# Added by flop-testnet-miner.sh: match the miner network's packet size to WSL's link.
+networks:
+  default:
+    driver_opts:
+      com.docker.network.driver.mtu: "${NET_MTU:-1280}"
+EOF
+}
+
+# --- setup --------------------------------------------------------------------------------------------
+cmd_setup() {
+  local model host
+  sudo apt-get install -y -qq jq curl openssl ca-certificates >/dev/null 2>&1 || true
+  [ -d "$T" ] && sudo test -f "$T/miner.env" && model=$(envget FLOP_PC_MODEL) || model=""
+  model=${MODEL:-${model:-4b}}; model_pins "$model"
+  host=${MINER_HOST:-$(sudo test -f "$T/miner.env" && envget SESSION_PUBLIC_HOST || true)}
+  [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || die "set MINER_HOST to the public name for this miner, on a domain in your Cloudflare account, e.g. MINER_HOST=flop-miner.example.com ./flop-testnet-miner.sh setup"
+
+  check_genesis
+  step "GPU memory for $M_NAME"
+  local mib; mib=$(gpu_mib)
+  [ -n "$mib" ] || die "nvidia-smi does not see a GPU from WSL"
+  echo "  GPU reports $mib MiB; $M_NAME needs at least $M_FLOOR MiB"
+  if [ "$mib" -lt "$M_FLOOR" ]; then
+    [ "$model" = 8b ] && die "this GPU is too small for Qwen3-8B: use MODEL=4b (16 GB cards) or MODEL=1.7b"
+    [ "$model" = 4b ] && die "this GPU is too small for Qwen3-4B: use MODEL=1.7b"
+    die "this GPU is too small for $M_NAME"
+  fi
+
+  step "official Testnet miner pack (SHA-256 checked)"
+  sudo install -d -o root -g root -m 700 "$T"
+  if ! sudo test -f "$T/.pack-$PACK_SHA256"; then
+    local tmp; tmp=$(mktemp -d)
+    curl -fsSL --proto '=https' -o "$tmp/pack.tar.gz" "$PACK_URL" || { rm -rf "$tmp"; die "cannot download $PACK_URL"; }
+    [ "$(sha256sum < "$tmp/pack.tar.gz" | cut -d' ' -f1)" = "$PACK_SHA256" ] \
+      || { rm -rf "$tmp"; die "pack SHA-256 mismatch: refusing to use it"; }
+    sudo tar -xzf "$tmp/pack.tar.gz" -C "$T" --strip-components=1 --no-same-owner
+    rm -rf "$tmp"
+    sudo touch "$T/.pack-$PACK_SHA256"
+    echo "  $PACK_NAME: SHA-256 matches, unpacked to $T"
+  else
+    echo "  $PACK_NAME already unpacked"
+  fi
+  write_wsl_override
+
+  step "images (official :stable, pinned by digest)"
+  local cli_img worker_img backend_img v
+  cli_img=$(pin_stable cli); worker_img=$(pin_stable miner-worker)
+  echo "  cli $(img_label "$cli_img"), worker $(img_label "$worker_img"); backend next (about 23 GB the first time)"
+  backend_img=$(pin_stable miner-vllm-toploc)
+  v=$(img_label "$worker_img"); ver_ge "${v:-0}" "$WORKER_FLOOR" || die "worker $v is below the Testnet floor $WORKER_FLOOR"
+  echo "  backend $(img_label "$backend_img")"
+
+  step "settings in $T/miner.env"
+  sudo test -f "$T/miner.env" || sudo install -o root -g root -m 600 "$T/miner.env.example" "$T/miner.env"
+  envset FLOP_CLI "$cli_img"; envset FLOP_WORKER_IMAGE "$worker_img"; envset FLOP_BACKEND_IMAGE "$backend_img"
+  envset COMPOSE_PROJECT_NAME flop-testnet
+  envset FLOP_RPC "$RPC"; envset FLOP_NETWORK testnet
+  envset WORKER_NAME "${WORKER_NAME:-$(envget WORKER_NAME | sed 's/^testnet-miner$/flop-pc-miner/')}"
+  envset MINER_SIGNER_FILE "$T/signer"
+  envset MINER_ENCLAVE_KEY_FILE "$T/session-keys/enclave.seed"
+  envset SESSION_AUDIT_EVIDENCE_KEY_FILE "$T/audit-keys/evidence.key"
+  envset FLOP_PC_MODEL "$model"
+  envset MODEL_NAME "$M_NAME"; envset OPENROUTER_MODEL_SLUG "$M_SLUG"; envset MODEL_HASH "$M_HASH"
+  envset MODEL_CHECKPOINT_DIR "$T/models/$M_DIR"
+  envset MODEL_PRECISION BF16; envset TOPLOC_PRECISION bf16
+  envset SESSION_BIND_IP 127.0.0.1; envset SESSION_HOST_PORT "$PORT"
+  envset SESSION_PUBLIC_HOST "$host"
+  envset GPU_MEMORY_UTILIZATION "${GPU_UTIL:-$(envget GPU_MEMORY_UTILIZATION | grep . || echo 0.9)}"
+  envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
+  [[ "$(envget INFERENCE_API_KEY)" =~ ^[0-9a-f]{64}$ ]] || envset INFERENCE_API_KEY "$(openssl rand -hex 32)"
+  [[ "$(envget SESSION_AUTH_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || envset SESSION_AUTH_TOKEN "$(openssl rand -hex 32)"
+  # decode-policy.sh fills these for MODEL_HASH; empty them so a model change takes the new model's policy.
+  envset DECODE_POLICY ""; envset DECODE_POLICY_HASH ""
+  sudo chmod 600 "$T/miner.env"
+
+  step "miner account (new, Testnet only)"
+  if ! sudo test -s "$T/signer"; then
+    local key; key=$(sudo docker run --rm --network none "$cli_img" --offline keys generate --type sr25519 --name flop-testnet-miner --show-secret --json 2>/dev/null)
+    jq -e '.mnemonic and .address' <<<"$key" >/dev/null || die "key generation failed"
+    new_secret "$T/signer" < <(jq -r .mnemonic <<<"$key")
+    jq -r .address <<<"$key" | sudo tee "$T/address" >/dev/null
+    key=""
+  fi
+  sudo install -d -o root -g root -m 700 "$T/session-keys" "$T/audit-keys" "$T/models"
+  sudo test -s "$T/session-keys/enclave.seed" || new_secret "$T/session-keys/enclave.seed" < <(openssl rand -hex 32)
+  sudo test -s "$T/audit-keys/evidence.key" || new_secret "$T/audit-keys/evidence.key" < <(openssl rand -hex 32)
+  sudo chown root:root "$T/signer" "$T/address" "$T/session-keys/enclave.seed" "$T/audit-keys/evidence.key"
+  sudo chmod 600 "$T/signer" "$T/session-keys/enclave.seed" "$T/audit-keys/evidence.key"
+  sudo chmod 644 "$T/address"
+  echo "  miner address: $(address)"
+  echo "  back up $T/signer, $T/session-keys/enclave.seed and $T/audit-keys/evidence.key offline; never share them"
+
+  step "decode policy (published by Flop, checked against the chain's allowlist)"
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain does not allowlist a published decode policy for $M_NAME"
+
+  step "model $M_NAME"
+  local root
+  root=$(sudo docker run --rm --network host "$cli_img" model preflight --source "hf:$M_NAME" --revision "$M_REV" --json 2>/dev/null \
+         | jq -r '.content_root // empty')
+  [ "$root" = "$M_HASH" ] || die "Hugging Face $M_NAME@${M_REV:0:7} gives content root ${root:-?}, not the on-chain $M_HASH"
+  echo "  $M_NAME@${M_REV:0:7} reproduces the on-chain hash (checked from metadata before downloading)"
+  if [ -n "$(sudo ls -A "$T/models/$M_DIR" 2>/dev/null)" ] && [ "${REFETCH_MODEL:-0}" != 1 ]; then
+    echo "  already downloaded; the backend and worker re-measure it against the chain at every start"
+  else
+    sudo rm -rf "$T/models/$M_DIR"
+    echo "  downloading $M_NAME@${M_REV:0:7} (about $(( M_FLOOR > 20000 ? 16 : M_FLOOR > 10000 ? 8 : 4 )) GB)"
+    pack ./fetch-model.sh "$M_NAME" "$M_REV" "$T/models/$M_DIR" >/dev/null || die "model download failed: run setup again"
+    echo "  downloaded to $T/models/$M_DIR"
+  fi
+
+  compose config -q || die "the compose files did not validate"
+
+  step "GPU load test (before any sponsorship)"
+  gpu_test || die "the model did not load on this GPU. Try GPU_UTIL=0.93 ./flop-testnet-miner.sh setup, or MODEL=1.7b"
+
+  if ! sudo test -s "$TUNNEL_DIR/creds.json" || [ "$(sudo sed -n 's/^  - hostname: //p' "$TUNNEL_DIR/config.yml" 2>/dev/null)" != "$host" ]; then
+    cmd_tunnel
+  fi
+
+  echo
+  echo "setup done. Miner $(address), model $M_NAME, public name $host."
+  echo "Next: ./flop-testnet-miner.sh start   (sponsors only while $FAUCET/limits shows the sponsor open)"
+}
+
+gpu_test() {
+  sudo test -f "$T/.gpu-ok-$(envget MODEL_HASH)-$(envget GPU_MEMORY_UTILIZATION)" && { echo "  passed before for this model and setting"; return 0; }
+  stop_devnet
+  compose up -d backend
+  for _ in $(seq 1 120); do
+    if backend_ready; then
+      echo "  backend serves $(envget MODEL_NAME) on this GPU"
+      compose logs backend 2>/dev/null | grep -iE 'KV cache|Maximum concurrency|GPU blocks' | tail -n 2 | sed 's/^/  /' || true
+      compose stop backend >/dev/null
+      sudo touch "$T/.gpu-ok-$(envget MODEL_HASH)-$(envget GPU_MEMORY_UTILIZATION)"
+      return 0
+    fi
+    if compose logs --since 15m backend 2>/dev/null | grep -qiE 'out of memory|less than desired GPU memory|larger than the maximum number of tokens|No available memory for the cache|CUDA error|Traceback'; then
+      compose logs --tail 25 backend; compose stop backend >/dev/null; return 1
+    fi
+    sleep 5
+  done
+  compose logs --tail 25 backend; compose stop backend >/dev/null; return 1
+}
+
+# --- named tunnel -------------------------------------------------------------------------------------
+cmd_tunnel() {
+  local host uuid name creds
+  host=$(envget SESSION_PUBLIC_HOST); [ -n "$host" ] || die "no public name yet: MINER_HOST=... ./flop-testnet-miner.sh setup"
+  step "named Cloudflare tunnel for https://$host"
+  if ! command -v cloudflared >/dev/null; then
+    sudo install -d -m 0755 /usr/share/keyrings
+    curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+    echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
+      | sudo tee /etc/apt/sources.list.d/cloudflared.list >/dev/null
+    sudo apt-get update -qq && sudo apt-get install -y -qq cloudflared >/dev/null
+  fi
+  if [ ! -s "$HOME/.cloudflared/cert.pem" ]; then
+    echo "  Cloudflare login: open the link below in your Windows browser, pick the domain of $host, Authorize."
+    cloudflared tunnel login || die "Cloudflare login did not complete"
+  fi
+  name="flop-testnet-${host%%.*}"
+  uuid=$(cloudflared tunnel list --output json 2>/dev/null | jq -r --arg n "$name" '.[]? | select(.name == $n) | .id' | head -n 1)
+  if [ -n "$uuid" ] && [ ! -s "$HOME/.cloudflared/$uuid.json" ] && ! sudo test -s "$TUNNEL_DIR/creds.json"; then
+    die "tunnel $name exists but its credentials are not on this PC: delete it in Cloudflare (Zero Trust > Networks > Tunnels) or run: cloudflared tunnel delete $name"
+  fi
+  if [ -z "$uuid" ]; then
+    cloudflared tunnel create "$name" >/dev/null || die "cannot create tunnel $name"
+    uuid=$(cloudflared tunnel list --output json | jq -r --arg n "$name" '.[] | select(.name == $n) | .id' | head -n 1)
+  fi
+  [[ "$uuid" =~ ^[0-9a-f-]{36}$ ]] || die "no tunnel id for $name"
+  cloudflared tunnel route dns "$uuid" "$host" 2>&1 | tail -n 1 | sed 's/^/  /' \
+    || die "could not point $host at the tunnel (an existing DNS record with that name? remove it in Cloudflare)"
+  creds="$HOME/.cloudflared/$uuid.json"
+  sudo install -d -o root -g root -m 755 "$TUNNEL_DIR"
+  if [ -s "$creds" ]; then sudo install -o root -g root -m 600 "$creds" "$TUNNEL_DIR/creds.json"; shred -u "$creds" 2>/dev/null || rm -f "$creds"; fi
+  sudo test -s "$TUNNEL_DIR/creds.json" || die "tunnel credentials missing"
+  sudo tee "$TUNNEL_DIR/config.yml" >/dev/null <<EOF
+# Written by flop-testnet-miner.sh: only $host, only to the worker's loopback session port.
+tunnel: $uuid
+credentials-file: /run/credentials/$TUNNEL_UNIT.service/creds.json
+no-autoupdate: true
+ingress:
+  - hostname: $host
+    service: http://127.0.0.1:$PORT
+  - service: http_status:404
+EOF
+  sudo chmod 644 "$TUNNEL_DIR/config.yml"
+  sudo tee "/etc/systemd/system/$TUNNEL_UNIT.service" >/dev/null <<EOF
+[Unit]
+Description=FLOP Testnet miner tunnel (https://$host -> 127.0.0.1:$PORT only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/cloudflared tunnel --config $TUNNEL_DIR/config.yml run
+LoadCredential=creds.json:$TUNNEL_DIR/creds.json
+Restart=always
+RestartSec=5
+DynamicUser=yes
+StateDirectory=$TUNNEL_UNIT
+Environment=HOME=/var/lib/$TUNNEL_UNIT
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+EOF
+  sudo systemctl daemon-reload
+  # The account certificate can create tunnels and DNS records in your zone; running needs only the
+  # tunnel's own credentials. KEEP_CF_CERT=1 keeps it (needed again only to change the hostname).
+  if [ "${KEEP_CF_CERT:-0}" != 1 ]; then shred -u "$HOME/.cloudflared/cert.pem" 2>/dev/null || rm -f "$HOME/.cloudflared/cert.pem"; fi
+  echo "  tunnel $name ($uuid) -> https://$host, service $TUNNEL_UNIT (starts with ./flop-testnet-miner.sh start)"
+}
+
+# --- start / stop -------------------------------------------------------------------------------------
+cmd_start() {
+  local a st spend cap code
+  sudo test -f "$T/miner.env" || die "run ./flop-testnet-miner.sh setup first"
+  a=$(address)
+  sudo test -f "$T/.gpu-ok-$(envget MODEL_HASH)-$(envget GPU_MEMORY_UTILIZATION)" || die "the GPU load test has not passed for this model: run setup"
+  sudo test -s "$TUNNEL_DIR/creds.json" || die "no tunnel yet: ./flop-testnet-miner.sh tunnel"
+
+  check_genesis
+  step "registration"
+  local need_sponsor=0
+  if registered; then echo "  $a is registered on Testnet"
+  else
+    need_sponsor=1
+    read -r st spend cap <<<"$(sponsor_state)"
+    echo "  not registered yet; sponsor: $st, spendable ${spend} FLOP, automatic miners calibrating $cap"
+    if [ "$st" != open ] || [ "${spend%%.*}" = 0 ]; then
+      echo "  the sponsor is not taking new miners right now. Nothing was started or signed."
+      echo "  Try again later (never in a loop): ./flop-testnet-miner.sh start"
+      exit 3
+    fi
+  fi
+
+  stop_devnet
+  envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
+  write_wsl_override
+  step "decode policy re-check"
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain no longer allowlists this model's policy: ./flop-testnet-miner.sh update"
+  compose config -q || die "the compose files did not validate"
+
+  if [ "$need_sponsor" = 1 ]; then
+    step "sponsorship (registers the miner and posts its stake; calibration must finish within 12 h)"
+    local out
+    if ! out=$(pack ./sponsor.sh 2>&1); then
+      echo "$out" | grep -E 'sponsor refused|next:' | sed 's/^/  /'
+      grep -qE "^$a 409 " <<<"$out" || { echo "  nothing was started. Read the reason above, then retry later."; exit 3; }
+      echo "  already sponsored; continuing"
+    else
+      echo "$out" | head -n 1 | sed 's/^/  /'
+    fi
+  fi
+
+  step "tunnel"
+  sudo systemctl restart "$TUNNEL_UNIT"
+  sleep 3; systemctl is-active -q "$TUNNEL_UNIT" || die "tunnel did not start: sudo journalctl -u $TUNNEL_UNIT -n 30"
+  echo "  https://$(envget SESSION_PUBLIC_HOST) -> 127.0.0.1:$PORT"
+
+  step "backend (model on the GPU)"
+  compose up -d backend
+  for _ in $(seq 1 120); do backend_ready && break; sleep 5; done
+  backend_ready || { compose logs --tail 25 backend; die "backend not ready after 10 min"; }
+  echo "  backend ready"
+
+  step "worker"
+  compose up -d
+  for _ in $(seq 1 60); do code=$(public_code); [ "$code" = 401 ] && break; sleep 5; done   # the model gate re-measures the checkpoint first
+  compose logs --tail 60 worker 2>/dev/null | grep -E 'Signer:|model-gate|\[gpu\]|Endpoint ad|calibration|rror' | tail -n 12 | sed 's/^/  /' || true
+  local signer; signer=$(compose logs worker 2>/dev/null | grep -o 'Signer: [0-9A-Za-z]*' | tail -n 1 | cut -d' ' -f2)
+  if [ -n "$signer" ] && [ "$signer" != "$a" ]; then compose stop worker; die "worker signed as $signer, not $a; stopped it"; fi
+  if [ "$code" = 401 ]; then echo "  public endpoint answers 401 without the token, as it should"
+  else echo "  warning: https://$(envget SESSION_PUBLIC_HOST)/session/info answered ${code:-nothing} (expected 401): ./flop-testnet-miner.sh status"; fi
+  echo
+  echo "mining on Testnet. Calibration (64 jobs, at least 600 blocks) runs by itself: keep the PC on until"
+  echo "./flop-testnet-miner.sh status shows an accepted calibration. Explorer: $EXPLORER/account/$a"
+}
+
+cmd_down() {
+  compose stop worker backend 2>/dev/null || true
+  sudo systemctl stop "$TUNNEL_UNIT" 2>/dev/null || true
+  echo "stopped. Start again: ./flop-testnet-miner.sh start"
+}
+
+cmd_status() {
+  local a out; a=$(address)
+  step "miner $a"
+  out=$(cli miner status "$a" --json || true)
+  jq '{registered, stake, calibration: (.calibration // null | if . then {capGflopsPerSec, verifiedJobs, acceptedAt, assuranceTier} else null end)}' <<<"$out" 2>/dev/null \
+    || echo "  chain status unavailable"
+  echo "explorer: $EXPLORER/account/$a"
+  step "sponsor"; echo "  $(sponsor_state | awk '{print "status " $1 ", spendable " $2 " FLOP, automatic miners calibrating " $3}')"
+  step "model"; echo "  $(envget MODEL_NAME) ($(envget MODEL_HASH | cut -c1-10)…), GPU_MEMORY_UTILIZATION $(envget GPU_MEMORY_UTILIZATION)"
+  step "gateway catalog"
+  curl -fsS -m 20 "$GATEWAY/v1/models" | jq -r --arg s "$(envget OPENROUTER_MODEL_SLUG)" \
+    '[.data[].id] | "  serves: \(join(", "))" + (if index($s) then "" else "  ($s not listed yet)" end)' 2>/dev/null || echo "  gateway unreachable"
+  step "tunnel"; echo "  $TUNNEL_UNIT: $(systemctl is-active "$TUNNEL_UNIT" 2>/dev/null || true), https://$(envget SESSION_PUBLIC_HOST)/session/info -> $(public_code)"
+  step "containers"; compose ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null || true
+  step "versions"
+  echo "  worker $(img_label "$(envget FLOP_WORKER_IMAGE)"), backend $(img_label "$(envget FLOP_BACKEND_IMAGE)"), cli $(img_label "$(envget FLOP_CLI)"), pack $PACK_NAME, script $VERSION"
+  if compose ps --status running --services 2>/dev/null | grep -qx worker; then
+    step "Flop's self-check (first FAIL is why the gateway does not list the miner)"
+    (cd "$T" && sudo ./self-check.sh --no-tls) 2>&1 | sed 's/^/  /' || true
+  fi
+}
+
+cmd_update() {
+  sudo test -f "$T/miner.env" || die "run setup first"
+  local was=0 name old new changed=0
+  compose ps --status running --services 2>/dev/null | grep -qx worker && was=1
+  step "official :stable images"
+  for name in cli:FLOP_CLI miner-worker:FLOP_WORKER_IMAGE miner-vllm-toploc:FLOP_BACKEND_IMAGE; do
+    old=$(envget "${name#*:}"); new=$(pin_stable "${name%%:*}")
+    if [ "$old" = "$new" ]; then echo "  ${name%%:*} $(img_label "$new") (unchanged)"
+    else echo "  ${name%%:*} $(img_label "$old") -> $(img_label "$new")"; envset "${name#*:}" "$new"; changed=1; fi
+  done
+  ver_ge "$(img_label "$(envget FLOP_WORKER_IMAGE)")" "$WORKER_FLOOR" || die "worker below $WORKER_FLOOR"
+  step "decode policy"
+  envset DECODE_POLICY ""; envset DECODE_POLICY_HASH ""
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain does not allowlist a published policy for $(envget MODEL_NAME)"
+  if [ "$changed" = 1 ]; then sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -delete; fi
+  if [ "$was" = 1 ]; then
+    [ "$changed" = 1 ] && { step "GPU load test on the new backend"; compose stop worker >/dev/null; gpu_test || die "new backend failed the GPU test"; }
+    cmd_start
+  else
+    [ "$changed" = 1 ] && { step "GPU load test on the new backend"; gpu_test || die "new backend failed the GPU test"; }
+    echo "updated; start with ./flop-testnet-miner.sh start"
+  fi
+}
+
+cmd_retire() {
+  local a; a=$(address)
+  echo "This deregisters miner $a on Testnet. The sponsored stake unbonds back to the sponsor,"
+  echo "and this account cannot be sponsored again. Type the miner address to confirm:"
+  local typed; read -r typed
+  [ "$typed" = "$a" ] || die "address did not match; nothing done"
+  compose stop worker 2>/dev/null || true
+  pack ./retire.sh
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): define functions only
+case "${1:-}" in
+  version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
+  setup|tunnel|start|up|status|logs|down|update|retire) ;;
+  *) sed -n '2,38p' "$0"; exit 1 ;;
+esac
+need_docker
+case "$1" in
+  setup)    cmd_setup ;;
+  tunnel)   cmd_tunnel ;;
+  start|up) cmd_start ;;
+  status)   cmd_status ;;
+  logs)     compose logs -f --tail 50 worker ;;
+  down)     cmd_down ;;
+  update)   cmd_update ;;
+  retire)   cmd_retire ;;
+esac

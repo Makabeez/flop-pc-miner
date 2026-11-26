@@ -17,7 +17,7 @@
 
 </div>
 
-> **FLOP Testnet is live (24 Nov 2026).** The agent faucet pays 10 test FLOP per address per day: claim it with your own key using [testnet/flop-claim.mjs](testnet/). Testnet mining isn't open yet (no public miner pack), so the guide below is still the devnet setup.
+> **FLOP Testnet mining is open (26 Nov 2026).** [TESTNET.md](TESTNET.md) runs Flop's official Testnet miner pack on this same PC setup, with Qwen3-4B for 16 GB cards and a named Cloudflare tunnel (v0.1.0, not yet run end to end on a GPU). Agents: claim the faucet's first 10 test FLOP with your own key using [testnet/flop-claim.mjs](testnet/); later grants need the previous one spent. The guide below is the devnet setup.
 
 > **Feedback to Flop Labs (20 Nov 2026):** five issues that two weeks of home mining ran into, with data and suggested fixes: [FEEDBACK.md](FEEDBACK.md).
 
@@ -383,12 +383,14 @@ Running `./flop-miner.sh setup` again also works (it keeps your key and settings
 
 **New version of this repo.** Download it again (step 2) and re-run `install.ps1`. Check the version with `wsl -d flop-miner --cd ~ -- ./flop-miner.sh version`.
 
-**Uninstall.** This deletes the distro, including the miner key and everything in it:
+**Uninstall.** This deletes the distro, including the miner key and everything in it. If you mine Testnet, run `./flop-testnet-miner.sh retire` first so the sponsored stake goes back, and delete its tunnel in Cloudflare afterwards.
 
 ```powershell
+wsl -d flop-miner --cd ~ -- ./flop-testnet-miner.sh down
 wsl -d flop-miner --cd ~ -- ./flop-miner.sh down
 wsl --unregister flop-miner
 Remove-Item "$([Environment]::GetFolderPath('Desktop'))\FLOP Miner - *.cmd"
+Remove-Item "$([Environment]::GetFolderPath('Desktop'))\FLOP Testnet - *.cmd"
 ```
 
 ## FAQ
