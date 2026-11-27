@@ -34,12 +34,13 @@
 #   ./flop-testnet-miner.sh version
 #
 # Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
-# Cloudflare account, required the first time), MODEL=4b|1.7b|8b, WORKER_NAME=<public label>, GPU_UTIL=0.9.
+# Cloudflare account, required the first time), MODEL=4b|1.7b|8b, WORKER_NAME=<public label>, GPU_UTIL=0.9,
+# MINER_ALLOWLISTED=1 once Flop has put this account on the sponsor allowlist (sponsors past `automatic_full`).
 # Test FLOP has no value; scoring starts at a block Flop has not announced yet. The devnet miner and this
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.0
+VERSION=0.2.1
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -50,7 +51,7 @@ FAUCET=https://faucet.flop.network
 GATEWAY=https://gateway.testnet.flop.network
 EXPLORER=https://testnet.flopscan.io
 PORT=8646                       # loopback session port; 8645 stays free for the devnet miner
-WORKER_FLOOR=0.1.488            # the pack refuses older workers
+WORKER_FLOOR=0.1.520            # Flop (27 Nov): older workers get a late first calibration claim refused
 TUNNEL_UNIT=flop-testnet-tunnel
 TUNNEL_DIR=/etc/flop-testnet-tunnel
 
@@ -237,6 +238,7 @@ cmd_setup() {
   envset MINER_ENCLAVE_KEY_FILE "$T/session-keys/enclave.seed"
   envset SESSION_AUDIT_EVIDENCE_KEY_FILE "$T/audit-keys/evidence.key"
   envset FLOP_PC_MODEL "$model"
+  [ -n "${MINER_ALLOWLISTED:-}" ] && envset SPONSOR_ALLOWLISTED "$MINER_ALLOWLISTED"
   envset MODEL_NAME "$M_NAME"; envset OPENROUTER_MODEL_SLUG "$M_SLUG"; envset MODEL_HASH "$M_HASH"
   envset MODEL_CHECKPOINT_DIR "$T/models/$M_DIR"
   envset MODEL_PRECISION BF16; envset TOPLOC_PRECISION bf16
@@ -406,7 +408,10 @@ cmd_start() {
     need_sponsor=1
     read -r st spend cap <<<"$(sponsor_state)"
     echo "  not registered yet; sponsor: $st, spendable ${spend} FLOP, automatic miners calibrating $cap"
-    if [ "$st" != open ] || [ "${spend%%.*}" = 0 ]; then
+    # "automatic_full" only closes the automatic lane: an account Flop approved for the sponsor allowlist
+    # (SPONSOR_ALLOWLISTED=1 in miner.env, set by `MINER_ALLOWLISTED=1 ... setup`) is still sponsored.
+    if [ "${spend:-0}" = null ] || [ "${spend%%.*}" = 0 ] \
+       || { [ "$st" != open ] && ! { [ "$st" = automatic_full ] && [ "$(envget SPONSOR_ALLOWLISTED)" = 1 ]; }; }; then
       echo "  the sponsor is not taking new miners right now. Nothing was started or signed."
       echo "  Try again later (never in a loop): ./flop-testnet-miner.sh start"
       exit 3
@@ -534,25 +539,27 @@ cmd_status() {
 
 cmd_update() {
   sudo test -f "$T/miner.env" || die "run setup first"
-  local was=0 name old new changed=0
+  local was=0 name old new backend_changed=0
   compose ps --status running --services 2>/dev/null | grep -qx worker && was=1
   step "official :stable images"
   for name in cli:FLOP_CLI miner-worker:FLOP_WORKER_IMAGE miner-vllm-toploc:FLOP_BACKEND_IMAGE; do
     old=$(envget "${name#*:}"); new=$(pin_stable "${name%%:*}")
     if [ "$old" = "$new" ]; then echo "  ${name%%:*} $(img_label "$new") (unchanged)"
-    else echo "  ${name%%:*} $(img_label "$old") -> $(img_label "$new")"; envset "${name#*:}" "$new"; changed=1; fi
+    else echo "  ${name%%:*} $(img_label "$old") -> $(img_label "$new")"; envset "${name#*:}" "$new"
+         [ "${name%%:*}" = miner-vllm-toploc ] && backend_changed=1; fi
   done
   ver_ge "$(img_label "$(envget FLOP_WORKER_IMAGE)")" "$WORKER_FLOOR" || die "worker below $WORKER_FLOOR"
   step "decode policy"
   envset DECODE_POLICY ""; envset DECODE_POLICY_HASH ""
   pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain does not allowlist a published policy for $(envget MODEL_NAME)"
-  if [ "$changed" = 1 ]; then sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -delete; fi
+  # Only a new backend can change whether the model fits the GPU.
+  if [ "$backend_changed" = 1 ]; then sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -delete; fi
   if [ "$was" = 1 ]; then
-    [ "$changed" = 1 ] && { step "GPU load test on the new backend"; compose stop worker >/dev/null; gpu_test || die "new backend failed the GPU test"; }
+    [ "$backend_changed" = 1 ] && { step "GPU load test on the new backend"; compose stop worker >/dev/null; gpu_test || die "new backend failed the GPU test"; }
     cmd_start
   else
-    [ "$changed" = 1 ] && { step "GPU load test on the new backend"; gpu_test || die "new backend failed the GPU test"; }
-    echo "updated; start with ./flop-testnet-miner.sh start"
+    [ "$backend_changed" = 1 ] && { step "GPU load test on the new backend"; gpu_test || die "new backend failed the GPU test"; }
+    echo "updated; start with ./flop-testnet-miner.sh start (or let the autostart task do it)"
   fi
 }
 
@@ -570,7 +577,7 @@ cmd_retire() {
 case "${1:-}" in
   version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
   setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup) ;;
-  *) sed -n '2,39p' "$0"; exit 1 ;;
+  *) sed -n '2,40p' "$0"; exit 1 ;;
 esac
 # At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
 if [ "$1" = keepalive ]; then for _ in $(seq 1 24); do sudo docker info >/dev/null 2>&1 && break; sleep 5; done; fi

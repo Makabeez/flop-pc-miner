@@ -105,6 +105,7 @@ Pass them in front of `setup` (they're saved):
 - `MODEL=4b|1.7b|8b`: the model (default `4b`).
 - `GPU_UTIL=0.9`: share of GPU memory the backend may use.
 - `WORKER_NAME=…`: your public label.
+- `MINER_ALLOWLISTED=1`: set once Flop has approved this account for the sponsor allowlist (an access issue on flop-labs/network). The sponsor then takes it even while its automatic lane is full (`automatic_full`).
 
 ## Troubleshooting
 
