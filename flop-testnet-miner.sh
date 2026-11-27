@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.2
+VERSION=0.2.3
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -431,11 +431,18 @@ cmd_start() {
     local out
     if ! out=$(pack ./sponsor.sh 2>&1); then
       echo "$out" | grep -E 'sponsor refused|next:' | sed 's/^/  /'
-      grep -qE "^$a 409 " <<<"$out" || { echo "  nothing was started. Read the reason above, then retry later."; exit 3; }
+      if ! grep -qE "^$a 409 " <<<"$out"; then
+        # Remember the sponsor's own wait (retryAfterSeconds, default 1 h) so autostart doesn't ask again sooner.
+        local wait; wait=$(grep -oE '"retryAfterSeconds": ?[0-9]+|wait at least [0-9]+s' <<<"$out" | grep -oE '[0-9]+' | head -n 1)
+        echo "$(( $(date +%s) + ${wait:-3600} ))" | sudo tee "$T/.sponsor-retry-after" >/dev/null
+        echo "  nothing was started. Read the reason above; autostart asks again after $(( ${wait:-3600} / 60 )) min."
+        exit 3
+      fi
       echo "  already sponsored; continuing"
     else
       echo "$out" | head -n 1 | sed 's/^/  /'
     fi
+    sudo rm -f "$T/.sponsor-retry-after"
   fi
 
   step "tunnel"
@@ -485,6 +492,8 @@ cmd_keepalive() {
   while true; do
     if sudo test -f "$T/.paused"; then st=paused
     elif running; then st=running
+    elif [ "$(sudo cat "$T/.sponsor-retry-after" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then
+      st="waiting: the sponsor asked to retry after $(date -d "@$(sudo cat "$T/.sponsor-retry-after")" +%H:%M)"
     else
       st=down; rc=0
       ( cmd_start ) > >(sudo tee -a "$log" >/dev/null) 2>&1 || rc=$?
