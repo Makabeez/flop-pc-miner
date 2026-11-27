@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.1
+VERSION=0.2.2
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -54,6 +54,7 @@ PORT=8646                       # loopback session port; 8645 stays free for the
 WORKER_FLOOR=0.1.520            # Flop (27 Nov): older workers get a late first calibration claim refused
 TUNNEL_UNIT=flop-testnet-tunnel
 TUNNEL_DIR=/etc/flop-testnet-tunnel
+POLICY_FAIL="could not confirm the decode policy on chain. If the lines above say 'disconnected ... 1006' or 'Too many connections', Flop's public RPC is overloaded: nothing was changed, try again in a while. Otherwise the chain no longer allowlists a published policy for this model."
 
 die()  { echo "error: $*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
@@ -270,7 +271,7 @@ cmd_setup() {
   echo "  back up $T/signer, $T/session-keys/enclave.seed and $T/audit-keys/evidence.key offline; never share them"
 
   step "decode policy (published by Flop, checked against the chain's allowlist)"
-  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain does not allowlist a published decode policy for $M_NAME"
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "$POLICY_FAIL"
 
   step "model $M_NAME"
   local root
@@ -422,7 +423,7 @@ cmd_start() {
   envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
   write_wsl_override
   step "decode policy re-check"
-  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain no longer allowlists this model's policy: ./flop-testnet-miner.sh update"
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "$POLICY_FAIL"
   compose config -q || die "the compose files did not validate"
 
   if [ "$need_sponsor" = 1 ]; then
@@ -550,8 +551,8 @@ cmd_update() {
   done
   ver_ge "$(img_label "$(envget FLOP_WORKER_IMAGE)")" "$WORKER_FLOOR" || die "worker below $WORKER_FLOOR"
   step "decode policy"
-  envset DECODE_POLICY ""; envset DECODE_POLICY_HASH ""
-  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "the chain does not allowlist a published policy for $(envget MODEL_NAME)"
+  # Same model: decode-policy.sh keeps the current policy if the chain still allowlists it.
+  pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "$POLICY_FAIL"
   # Only a new backend can change whether the model fits the GPU.
   if [ "$backend_changed" = 1 ]; then sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -delete; fi
   if [ "$was" = 1 ]; then
