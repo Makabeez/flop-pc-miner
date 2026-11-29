@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.4
+VERSION=0.2.5
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -136,8 +136,15 @@ gpu_room() {
 backend_ready() {
   compose exec -T backend python3 -c 'import os, urllib.request as u; u.urlopen(u.Request("http://127.0.0.1:8000/health", headers={"Authorization": "Bearer " + os.environ["INFERENCE_API_KEY"]}), timeout=5)' >/dev/null 2>&1
 }
-registered() {
-  cli miner status "$(address)" --json | jq -e '.registered == true' >/dev/null 2>&1
+# Prints yes, no, or unknown (chain unreachable). A "yes" is remembered in $T/.registered, so a slow or
+# overloaded RPC never makes a registered miner look new (and never sends it back to the sponsor).
+registration() {
+  local r; r=$(cli miner status "$(address)" --json | jq -r 'if .registered == true then "yes" elif .registered == false then "no" else "unknown" end' 2>/dev/null)
+  case "$r" in
+    yes) sudo touch "$T/.registered"; echo yes ;;
+    no) echo no ;;
+    *) if sudo test -f "$T/.registered"; then echo yes-cached; else echo unknown; fi ;;
+  esac
 }
 sponsor_state() {   # prints "<status> <spendable FLOP> <uncalibrated>/<max>"
   curl -fsS --proto '=https' -m 20 "$FAUCET/limits" \
@@ -408,7 +415,12 @@ cmd_start() {
   check_genesis
   step "registration"
   local need_sponsor=0
-  if registered; then echo "  $a is registered on Testnet"
+  local reg; reg=$(registration)
+  if [ "$reg" = yes ]; then echo "  $a is registered on Testnet"
+  elif [ "$reg" = yes-cached ]; then echo "  $a is registered (chain slow to answer right now; using the last confirmed state)"
+  elif [ "$reg" = unknown ]; then
+    echo "  the chain did not answer, so registration could not be checked. Nothing was started or signed; try again in a while."
+    exit 3
   else
     need_sponsor=1
     read -r st spend cap <<<"$(sponsor_state)"
@@ -451,7 +463,7 @@ cmd_start() {
     else
       echo "$out" | head -n 1 | sed 's/^/  /'
     fi
-    sudo rm -f "$T/.sponsor-retry-after"
+    sudo rm -f "$T/.sponsor-retry-after"; sudo touch "$T/.registered"
   fi
 
   step "tunnel"
@@ -486,8 +498,9 @@ cmd_down() {
   echo "stopped (autostart paused). Start again: ./flop-testnet-miner.sh start"
 }
 
-running() {
-  compose ps --status running --services 2>/dev/null | grep -qx worker && systemctl is-active -q "$TUNNEL_UNIT"
+running() {   # up, and on the intended packet size (otherwise keepalive's start rebuilds the network)
+  compose ps --status running --services 2>/dev/null | grep -qx worker && systemctl is-active -q "$TUNNEL_UNIT" \
+    && [ "$(sudo docker network inspect flop-testnet_default -f '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null)" = "$MINER_MTU" ]
 }
 
 # Long-running loop for the Windows "FLOP Testnet Autostart" task (it also keeps WSL, and so Docker, alive).
