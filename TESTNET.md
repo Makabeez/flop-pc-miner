@@ -116,6 +116,7 @@ Pass them in front of `setup` (they're saved):
 | `sponsor refused … 403` | The address is listed for another role, or a grant problem: read the printed `next:` lines. |
 | Tunnel: `could not point … at the tunnel` | A DNS record with that name already exists in Cloudflare. Delete it, then `./flop-testnet-miner.sh tunnel`. |
 | `tunnel … exists but its credentials are not on this PC` | Delete that tunnel in Cloudflare (Zero Trust > Networks > Tunnels), then `./flop-testnet-miner.sh tunnel`. |
+| Self-check: `endpoint-ad … cannot reach the mailbox` and worker log `calibration check failed: WebSocket is not connected` | Connections from the miner's Docker network stall while the PC itself connects: WSL's packet size. 0.2.4 uses 1280 by default; run `./flop-testnet-miner.sh start` once to rebuild the network, then `status` shows "outbound from the miner network … reachable". |
 | Public check doesn't answer 401 | `sudo journalctl -u flop-testnet-tunnel -n 30` and `./flop-testnet-miner.sh logs`. |
 
 ## Security

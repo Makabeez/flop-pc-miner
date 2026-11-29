@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.3
+VERSION=0.2.4
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -54,6 +54,10 @@ PORT=8646                       # loopback session port; 8645 stays free for the
 WORKER_FLOOR=0.1.520            # Flop (27 Nov): older workers get a late first calibration claim refused
 TUNNEL_UNIT=flop-testnet-tunnel
 TUNNEL_DIR=/etc/flop-testnet-tunnel
+# Packet size of the miner's Docker network. WSL's eth0 often reports 1500 while the real path is smaller;
+# from containers, TLS/WebSocket connections then stall (mailbox timeouts, "WebSocket is not connected")
+# even though the host connects fine. 1280 (the IPv6 minimum) works everywhere; override with NET_MTU=.
+MINER_MTU=${NET_MTU:-1280}
 POLICY_FAIL="could not confirm the decode policy on chain. If the lines above say 'disconnected ... 1006' or 'Too many connections', Flop's public RPC is overloaded: nothing was changed, try again in a while. Otherwise the chain no longer allowlists a published policy for this model."
 
 die()  { echo "error: $*" >&2; exit 1; }
@@ -246,7 +250,7 @@ cmd_setup() {
   envset SESSION_BIND_IP 127.0.0.1; envset SESSION_HOST_PORT "$PORT"
   envset SESSION_PUBLIC_HOST "$host"
   envset GPU_MEMORY_UTILIZATION "${GPU_UTIL:-$M_UTIL}"
-  envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
+  envset NET_MTU "$MINER_MTU"
   [[ "$(envget INFERENCE_API_KEY)" =~ ^[0-9a-f]{64}$ ]] || envset INFERENCE_API_KEY "$(openssl rand -hex 32)"
   [[ "$(envget SESSION_AUTH_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || envset SESSION_AUTH_TOKEN "$(openssl rand -hex 32)"
   # decode-policy.sh fills these for MODEL_HASH; empty them so a model change takes the new model's policy.
@@ -420,8 +424,13 @@ cmd_start() {
   fi
 
   stop_devnet
-  envset NET_MTU "$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1280)"
+  envset NET_MTU "$MINER_MTU"
   write_wsl_override
+  local have; have=$(sudo docker network inspect flop-testnet_default -f '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null || true)
+  if [ -n "$have" ] && [ "$have" != "$MINER_MTU" ]; then
+    echo "  miner network packet size $have -> $MINER_MTU: recreating it (the containers restart)"
+    compose down --remove-orphans >/dev/null 2>&1 || true
+  fi
   step "decode policy re-check"
   pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "$POLICY_FAIL"
   compose config -q || die "the compose files did not validate"
@@ -536,6 +545,10 @@ cmd_status() {
     '[.data[].id] | "  serves: \(join(", "))" + (if index($s) then "" else "  ($s not listed yet)" end)' 2>/dev/null || echo "  gateway unreachable"
   step "tunnel"; echo "  $TUNNEL_UNIT: $(systemctl is-active "$TUNNEL_UNIT" 2>/dev/null || true), https://$(envget SESSION_PUBLIC_HOST)/session/info -> $(public_code)"
   step "containers"; compose ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null || true
+  step "outbound from the miner network"
+  local mb; mb=$(envget GHOST_MAILBOX_URL)
+  echo "  packet size $(sudo docker network inspect flop-testnet_default -f '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null || echo '?') (wanted $MINER_MTU)"
+  [ -n "$mb" ] && echo "  $mb -> $(sudo timeout 60 docker run --rm --network flop-testnet_default --entrypoint node "$(envget FLOP_CLI)" -e "fetch(process.argv[1],{signal:AbortSignal.timeout(30000)}).then(r=>console.log('reachable (HTTP '+r.status+')')).catch(e=>console.log('FAILED: '+((e.cause&&e.cause.code)||e.name)))" "$mb" 2>/dev/null || echo 'test could not run')"
   step "autostart"
   if sudo test -f "$T/.paused"; then echo "  paused (FLOP Testnet - Start resumes it)"
   else echo "  $(sudo tail -n 1 "$T/keepalive.log" 2>/dev/null || echo 'no keepalive log yet (task not installed or not started)')"; fi
