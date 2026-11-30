@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.6
+VERSION=0.2.7
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -200,7 +200,13 @@ cmd_setup() {
   local model host
   sudo apt-get install -y -qq jq curl openssl ca-certificates >/dev/null 2>&1 || true
   [ -d "$T" ] && sudo test -f "$T/miner.env" && model=$(envget FLOP_PC_MODEL) || model=""
+  local prev=$model
   model=${MODEL:-${model:-4b}}; model_pins "$model"
+  # Setup rewrites miner.env before the GPU test; on a live miner a failed test would leave settings it cannot
+  # restart with. So a model change needs the miner stopped first (its GPU memory is needed for the test anyway).
+  if [ -n "$prev" ] && [ "$prev" != "$model" ] && compose ps --status running --services 2>/dev/null | grep -qxE 'worker|backend'; then
+    die "the miner is running $prev. Stop it first (FLOP Testnet - Stop, or ./flop-testnet-miner.sh down), then run MODEL=$model ./flop-testnet-miner.sh setup again"
+  fi
   host=${MINER_HOST:-$(sudo test -f "$T/miner.env" && envget SESSION_PUBLIC_HOST || true)}
   [[ "$host" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
     || die "set MINER_HOST to the public name for this miner, on a domain in your Cloudflare account, e.g. MINER_HOST=flop-miner.example.com ./flop-testnet-miner.sh setup"
@@ -302,7 +308,7 @@ cmd_setup() {
   compose config -q || die "the compose files did not validate"
 
   step "GPU load test (before any sponsorship)"
-  gpu_test || die "the model did not load on this GPU (see above). Nothing was sponsored."
+  gpu_test || die "the model did not load on this GPU (see above). Nothing was sponsored.$([ -n "$prev" ] && [ "$prev" != "$model" ] && echo " To go back: MODEL=$prev ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start")"
 
   if ! sudo test -s "$TUNNEL_DIR/creds.json" || [ "$(sudo sed -n 's/^  - hostname: //p' "$TUNNEL_DIR/config.yml" 2>/dev/null)" != "$host" ]; then
     cmd_tunnel

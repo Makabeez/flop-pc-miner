@@ -6,7 +6,7 @@
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 30 Nov 2026:** script 0.2.6. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
+> **Status, 30 Nov 2026:** script 0.2.7. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -102,6 +102,25 @@ After updating the script, restart the loop so it runs the new version: `wsl -d 
 `status` runs Flop's `self-check.sh`. Its first FAIL line is the reason the gateway doesn't list your miner.
 
 **What you earned:** open your account on the explorer (`status` prints the link) and look at **Voucher balances → Miner inference fee** and **Pending block reward**. The **Compute Channels** tab lists the agents that opened channels to you. The explorer's "Balance" line can lag behind the chain (on 30 Nov it showed 0 while the account held 245 FLOP).
+
+## Switch model
+
+Rewards follow work served, and agents send far more work to some models than others: in the week to 30 Nov, flopscan's model usage showed Qwen3-4B serving about 750 times the work of Qwen3-1.7B on a similar number of channels. So run the largest model your GPU fits.
+
+The registration, the sponsored stake and the calibrated cap belong to the miner account, not the model, so a switch keeps them. It costs the new model's download and about 15 minutes offline.
+
+Qwen3-4B needs ~14.7 GB of the card free. If Windows draws the desktop on the same card, it holds 2 to 4 GB. On a CPU with built-in graphics (Windows lists e.g. "Intel(R) Graphics" in `Get-CimInstance Win32_VideoController | Select-Object Name`), plug the monitor into the motherboard instead of the graphics card: Windows then leaves the card almost entirely to the miner. Check with **FLOP Testnet - Stop**, then `nvidia-smi --query-gpu=memory.used --format=csv` in PowerShell (it should show under ~1,600 MiB).
+
+Then, with the miner stopped (setup refuses a model change on a running miner):
+
+```powershell
+wsl -d flop-miner --cd ~
+```
+```bash
+MODEL=4b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start
+```
+
+If the GPU test fails, nothing changed on chain; go back with `MODEL=1.7b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start` (no download, its GPU test is remembered).
 
 ## Settings
 
