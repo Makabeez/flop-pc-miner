@@ -2,11 +2,11 @@
 
 `flop-testnet-miner.sh` runs Flop's official Testnet miner pack (`flop-miner-pack-testnet-20261126`) in the same `flop-miner` WSL distro as the devnet miner, and adds what a home PC needs:
 
-- **A model that fits your card.** The pack's default, Qwen3-8B, needs a 24 GB GPU. This script defaults to **Qwen3-4B**, which fits a 16 GB card, and also offers Qwen3-1.7B and Qwen3-8B. All three are Verified on Testnet with a decode policy the chain allowlists (checked 26 Nov 2026).
+- **A model that fits your card.** The pack's default, Qwen3-8B, needs a 24 GB GPU. This script picks the largest model your card fits: **Qwen3-1.7B** on 16 GB cards, **Qwen3-4B** from about 18.8 GB, and Qwen3-8B on request. All three are Verified on Testnet with a decode policy the chain allowlists (checked 26 Nov 2026).
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 30 Nov 2026:** script 0.2.7. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
+> **Status, 30 Nov 2026:** script 0.2.8. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -16,11 +16,11 @@
 
 | `MODEL=` | Model | GPU memory needed | Cards |
 |---|---|---|---|
-| `1.7b` | Qwen3-1.7B | 9,301 MiB (uses 65% of a 16 GB card, leaving ~5 GB to Windows) | 12 GB and up, or a 16 GB card you also use day to day |
-| `4b` (default) | Qwen3-4B | 14,942 MiB | 16 GB (RTX 4080/5080, 4060 Ti 16 GB) and up |
+| `1.7b` (default under ~18.8 GB) | Qwen3-1.7B | 9,301 MiB (uses 65% of a 16 GB card, leaving ~5 GB to Windows; runs on the RTX 5080 test PC) | 16 GB cards (RTX 4080/5080, 4060 Ti 16 GB); 12 GB untested |
+| `4b` (default from ~18.8 GB) | Qwen3-4B | 18,808 MiB (measured, see below) | 20 GB and up (RTX 3090/4090, 24 GB) |
 | `8b` | Qwen3-8B (the pack's default) | 23,774 MiB | 24 GB (RTX 3090/4090) and up |
 
-The figures follow the pack's own rule: weights plus the KV cache for one full 40,960-token context, divided by the default `GPU_MEMORY_UTILIZATION` of 0.9.
+The pack's own rule is weights plus the KV cache for one full 40,960-token context, divided by the default `GPU_MEMORY_UTILIZATION` of 0.9. It leaves out the model backend's own working memory, which is large: on 30 Nov an RTX 5080 measured Qwen3-4B at 11,172 MiB for weights plus working memory, and 5,755 MiB of KV cache for the context the decode policy requires, so 16,927 MiB of budget, or a card of 18,808 MiB at 0.9. **No 16 GB card runs Qwen3-4B**, however little Windows uses. The 8B figure is Flop's and untested here.
 
 A note on traffic: rewards follow work actually served, and on 26 Nov the Testnet gateway routed only Qwen3-8B and Qwen3-14B. A 4B or 1.7B miner calibrates and gets listed, but it may get little traffic until agents ask for those models.
 
@@ -105,29 +105,26 @@ After updating the script, restart the loop so it runs the new version: `wsl -d 
 
 ## Switch model
 
-Rewards follow work served, and agents send far more work to some models than others: in the week to 30 Nov, flopscan's model usage showed Qwen3-4B serving about 750 times the work of Qwen3-1.7B on a similar number of channels. So run the largest model your GPU fits.
+Rewards follow work served, and agents send far more work to some models than others: in the week to 30 Nov, flopscan's model usage showed Qwen3-4B serving about 750 times the work of Qwen3-1.7B on a similar number of channels. So run the largest model your card fits (see the table above: on a 16 GB card that is Qwen3-1.7B).
 
-The registration, the sponsored stake and the calibrated cap belong to the miner account, not the model, so a switch keeps them. It costs the new model's download and about 15 minutes offline.
-
-Qwen3-4B needs ~14.7 GB of the card free. If Windows draws the desktop on the same card, it holds 2 to 4 GB. On a CPU with built-in graphics (Windows lists e.g. "Intel(R) Graphics" in `Get-CimInstance Win32_VideoController | Select-Object Name`), plug the monitor into the motherboard instead of the graphics card: Windows then leaves the card almost entirely to the miner. Check with **FLOP Testnet - Stop**, then `nvidia-smi --query-gpu=memory.used --format=csv` in PowerShell (it should show under ~1,600 MiB).
-
-Then, with the miner stopped (setup refuses a model change on a running miner):
+The registration, the sponsored stake and the calibrated cap belong to the miner account, not the model, so a switch keeps them. It costs the new model's download and a few minutes offline. Stop the miner first (setup refuses a model change on a running miner; its GPU memory is needed for the load test):
 
 ```powershell
+wsl -d flop-miner --cd ~ -- ./flop-testnet-miner.sh down
 wsl -d flop-miner --cd ~
 ```
 ```bash
 MODEL=4b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start
 ```
 
-If the GPU test fails, nothing changed on chain; go back with `MODEL=1.7b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start` (no download, its GPU test is remembered).
+If the GPU test fails, nothing changed on chain; go back with `MODEL=1.7b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start` (no download, its GPU test is remembered). Don't leave the miner on settings whose test failed: it stays stopped until one of these lines succeeds.
 
 ## Settings
 
 Pass them in front of `setup` (they're saved):
 
 - `MINER_HOST=name.example.com`: the public name (required the first time).
-- `MODEL=4b|1.7b|8b`: the model (default `4b`).
+- `MODEL=4b|1.7b|8b`: the model (default: the largest your card fits, `1.7b` on 16 GB cards).
 - `GPU_UTIL=0.9`: share of GPU memory the backend may use.
 - `WORKER_NAME=…`: your public label.
 - `MINER_ALLOWLISTED=1`: set once Flop has approved this account for the sponsor allowlist (an access issue on flop-labs/network). The sponsor then takes it even while its automatic lane is full (`automatic_full`).
@@ -136,7 +133,8 @@ Pass them in front of `setup` (they're saved):
 
 | Problem | Fix |
 |---|---|
-| Setup stops at the GPU load test: `Free memory on device … is less than desired GPU memory utilization` | Windows programs hold GPU memory (the RTX 5080 test PC had 4 GB in use by the desktop and apps). Run `nvidia-smi` in Windows PowerShell to see which, close them or turn off their hardware acceleration, then run setup again. Lowering `GPU_UTIL` doesn't help Qwen3-4B: its weights plus one full 40,960-token context need ~14.3 GiB free. Otherwise use `MODEL=1.7b` (~9.3 GB). Nothing was sponsored, so this costs nothing. |
+| Setup stops at the GPU load test: `Free memory on device … is less than desired GPU memory utilization`, or the script's own "GPU memory free: … needed: …" | Windows programs hold GPU memory (the RTX 5080 test PC had 2 to 4 GB in use by the desktop and apps). Close them or turn off their hardware acceleration, then run setup again. Nothing was sponsored, so this costs nothing. |
+| GPU load test: `… KV cache is needed, which is larger than the available KV cache memory` | The model and its 40,960-token context don't fit this card at any setting (the 30 Nov test of Qwen3-4B on a 16 GB card). Use the smaller model: `MODEL=1.7b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start`. |
 | `start` says the sponsor is not taking new miners | Its budget or its cap on miners still calibrating is used up. Wait and try later. |
 | `sponsor refused … 403` | The address is listed for another role, or a grant problem: read the printed `next:` lines. |
 | Tunnel: `could not point … at the tunnel` | A DNS record with that name already exists in Cloudflare. Delete it, then `./flop-testnet-miner.sh tunnel`. |

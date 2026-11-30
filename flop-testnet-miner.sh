@@ -3,8 +3,8 @@
 # flop-miner.sh (run `./flop-miner.sh prereqs` there first). https://github.com/Makabeez/flop-pc-miner (MIT)
 #
 # It runs Flop's official Testnet miner pack unchanged and adds what a home PC needs:
-#   - a model that fits the card: the pack's default Qwen3-8B needs a 24 GB GPU; MODEL=4b (default here)
-#     serves Qwen3-4B on a 16 GB card, MODEL=1.7b needs ~9.3 GB, MODEL=8b is the pack's own choice;
+#   - a model that fits the card: the pack's default Qwen3-8B needs a 24 GB GPU; MODEL=1.7b (default on cards
+#     under ~18.8 GB, so every 16 GB card) serves Qwen3-1.7B, MODEL=4b needs ~18.8 GB, MODEL=8b is the pack's own choice;
 #   - a named Cloudflare tunnel on your own hostname (Testnet refuses quick tunnels: the gateway loses a
 #     miner whose address changes), so no open ports and no inbound traffic to your network;
 #   - a GPU load test before any sponsorship, and sponsorship only while the sponsor reports "open",
@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.7
+VERSION=0.2.8
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -65,16 +65,17 @@ step() { printf '\n== %s\n' "$*"; }
 
 # Models registered and Verified on Testnet with an allowlisted decode policy (checked 26 Nov 2026).
 # REV: the Hugging Face commit whose files reproduce HASH (`flop model preflight` confirmed all three).
-# FLOOR: GPU memory in MiB as nvidia-smi reports it, by the pack's own rule: (weights + KV cache for one
-# full 40,960-token context) / 0.9. Qwen3-8B's 23,774 is Flop's figure; the others use the same formula
-# with the on-chain weight size and the model's config (layers x 8 KV heads x 128 dims x 2 x 2 bytes).
+# FLOOR: GPU memory in MiB as nvidia-smi reports it. Qwen3-8B's 23,774 is Flop's figure (weights + KV cache for
+# one full 40,960-token context, / 0.9), not tested here. That rule leaves out vLLM's working memory: on 30 Nov
+# 2026 an RTX 5080 measured Qwen3-4B at 11,172 MiB for weights plus working memory and 5,755 MiB (5.62 GiB) of KV
+# cache for 40,960 tokens, so 16,927 MiB of budget, which at 0.9 is a card of 18,808 MiB: no 16 GB card fits it.
 # UTIL: default GPU_MEMORY_UTILIZATION. vLLM wants that share of the whole card free at start, so a small
 # model asks for less (Qwen3-1.7B: 0.65 = ~10.6 GB, room for its ~9.4 GB) and leaves the rest to Windows.
 model_pins() {
   case "$1" in
     4b)   M_NAME=Qwen/Qwen3-4B   M_SLUG=qwen/qwen3-4b   M_DIR=qwen3-4b
           M_HASH=0xf2a08aee12ffc0695999ece482a09fc85dd3d6abed479ea7445533f42cc4da21
-          M_REV=1cfa9a7208912126459214e8b04321603b3df60c M_FLOOR=14942 M_UTIL=0.9 ;;
+          M_REV=1cfa9a7208912126459214e8b04321603b3df60c M_FLOOR=18808 M_UTIL=0.9 ;;
     1.7b) M_NAME=Qwen/Qwen3-1.7B M_SLUG=qwen/qwen3-1.7b M_DIR=qwen3-1.7b
           M_HASH=0x263622e42364eb7f21c7442027822c67cb37bb424232eff0803a0e9394e7d087
           M_REV=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e M_FLOOR=9301 M_UTIL=0.65 ;;
@@ -201,7 +202,9 @@ cmd_setup() {
   sudo apt-get install -y -qq jq curl openssl ca-certificates >/dev/null 2>&1 || true
   [ -d "$T" ] && sudo test -f "$T/miner.env" && model=$(envget FLOP_PC_MODEL) || model=""
   local prev=$model
-  model=${MODEL:-${model:-4b}}; model_pins "$model"
+  # Default: the largest model the card fits (Qwen3-4B from ~18.8 GB, else Qwen3-1.7B).
+  [ -z "${MODEL:-}${model}" ] && { model_pins 4b; [ "$(gpu_mib || echo 0)" -ge "$M_FLOOR" ] 2>/dev/null && model=4b || model=1.7b; }
+  model=${MODEL:-$model}; model_pins "$model"
   # Setup rewrites miner.env before the GPU test; on a live miner a failed test would leave settings it cannot
   # restart with. So a model change needs the miner stopped first (its GPU memory is needed for the test anyway).
   if [ -n "$prev" ] && [ "$prev" != "$model" ] && compose ps --status running --services 2>/dev/null | grep -qxE 'worker|backend'; then
@@ -217,8 +220,8 @@ cmd_setup() {
   [ -n "$mib" ] || die "nvidia-smi does not see a GPU from WSL"
   echo "  GPU reports $mib MiB; $M_NAME needs at least $M_FLOOR MiB"
   if [ "$mib" -lt "$M_FLOOR" ]; then
-    [ "$model" = 8b ] && die "this GPU is too small for Qwen3-8B: use MODEL=4b (16 GB cards) or MODEL=1.7b"
-    [ "$model" = 4b ] && die "this GPU is too small for Qwen3-4B: use MODEL=1.7b"
+    [ "$model" = 8b ] && die "this GPU is too small for Qwen3-8B: use MODEL=4b (cards of ~18.8 GB and up) or MODEL=1.7b"
+    [ "$model" = 4b ] && die "this GPU is too small for Qwen3-4B (it needs $M_FLOOR MiB: weights, vLLM's working memory and a full 40,960-token context): use MODEL=1.7b"
     die "this GPU is too small for $M_NAME"
   fi
 

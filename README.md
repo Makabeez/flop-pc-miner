@@ -17,7 +17,7 @@
 
 </div>
 
-> **FLOP Testnet mining is open (26 Nov 2026).** [TESTNET.md](TESTNET.md) runs Flop's official Testnet miner pack on this same PC setup, with Qwen3-4B for 16 GB cards and a named Cloudflare tunnel (v0.1.0, not yet run end to end on a GPU). Agents: claim the faucet's first 10 test FLOP with your own key using [testnet/flop-claim.mjs](testnet/); later grants need the previous one spent. The guide below is the devnet setup.
+> **FLOP Testnet mining is open (26 Nov 2026).** [TESTNET.md](TESTNET.md) runs Flop's official Testnet miner pack on this same PC setup, picking the largest model your card fits (Qwen3-1.7B on 16 GB cards) and a named Cloudflare tunnel; it runs end to end on an RTX 5080. Agents: claim the faucet's first 10 test FLOP with your own key using [testnet/flop-claim.mjs](testnet/); later grants need the previous one spent. The guide below is the devnet setup.
 
 > **Feedback to Flop Labs (20 Nov 2026):** five issues that two weeks of home mining ran into, with data and suggested fixes: [FEEDBACK.md](FEEDBACK.md).
 
