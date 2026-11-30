@@ -40,7 +40,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.5
+VERSION=0.2.6
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -498,6 +498,12 @@ cmd_down() {
   echo "stopped (autostart paused). Start again: ./flop-testnet-miner.sh start"
 }
 
+# Can the miner's Docker network reach a URL? Prints "reachable (HTTP n)" or "FAILED: <reason>".
+net_probe() {
+  sudo timeout 60 docker run --rm --network flop-testnet_default --entrypoint node "$(envget FLOP_CLI)" -e "fetch(process.argv[1],{signal:AbortSignal.timeout(30000)}).then(r=>console.log('reachable (HTTP '+r.status+')')).catch(e=>console.log('FAILED: '+((e.cause&&e.cause.code)||e.name)))" "$1" 2>/dev/null || echo 'FAILED: test could not run'
+}
+host_reaches() { curl -s -o /dev/null -m 30 "$1"; }   # the same URL from the distro itself (any HTTP answer counts)
+
 running() {   # up, and on the intended packet size (otherwise keepalive's start rebuilds the network)
   compose ps --status running --services 2>/dev/null | grep -qx worker && systemctl is-active -q "$TUNNEL_UNIT" \
     && [ "$(sudo docker network inspect flop-testnet_default -f '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null)" = "$MINER_MTU" ]
@@ -506,14 +512,33 @@ running() {   # up, and on the intended packet size (otherwise keepalive's start
 # Long-running loop for the Windows "FLOP Testnet Autostart" task (it also keeps WSL, and so Docker, alive).
 # Every 10 min: nothing if paused or running; otherwise `start`, which sponsors the first time only while the
 # sponsor is open and refuses (exit 3) otherwise. Runs as root (wsl -u root), so sudo never asks for a password.
+# While running it also checks the miner's own network can reach Flop's mailbox: after Windows sleep or a network
+# change, Docker's network can stop connecting out while the PC still can, and the miner then silently misses
+# every channel. Two failed checks in a row (the PC itself still reaching the mailbox) restart Docker and the miner.
 cmd_keepalive() {
-  local log="$T/keepalive.log" last="" st rc
+  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe
   sudo test -f "$T/miner.env" || die "run setup first"
+  mb=$(envget GHOST_MAILBOX_URL)
   klog() { echo "$(date -u +%FT%TZ) $*" | sudo tee -a "$log" >/dev/null; }
   klog "keepalive started (script $VERSION)"
   while true; do
-    if sudo test -f "$T/.paused"; then st=paused
-    elif running; then st=running
+    if sudo test -f "$T/.paused"; then st=paused; netfail=0
+    elif running; then
+      st=running
+      if [ -n "$mb" ] && [[ "$(net_probe "$mb")" == FAILED* ]]; then
+        if ! host_reaches "$mb"; then st="running, but this PC cannot reach $mb (internet or Flop down)"; netfail=0
+        elif [ $((++netfail)) -lt 2 ]; then st="running, but the miner network cannot reach $mb (rechecking in 10 min)"
+        elif [ "$heals" -ge 3 ]; then
+          st="the miner network still cannot reach $mb after 3 Docker restarts: run 'wsl --shutdown' in PowerShell, then FLOP Testnet - Start"
+        else
+          heals=$((heals + 1)); netfail=0; rc=0
+          klog "the miner network cannot reach $mb but this PC can: restarting Docker and the miner ($heals/3)"
+          { compose down; sudo systemctl restart docker; sleep 5; ( cmd_start ); } > >(sudo tee -a "$log" >/dev/null) 2>&1 || rc=$?
+          probe=$(net_probe "$mb"); st="restarted Docker (start exit $rc), outbound: $probe"
+          [[ "$probe" == reachable* ]] && heals=0
+        fi
+      else netfail=0; heals=0
+      fi
     elif [ "$(sudo cat "$T/.sponsor-retry-after" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then
       st="waiting: the sponsor asked to retry after $(date -d "@$(sudo cat "$T/.sponsor-retry-after")" +%H:%M)"
     else
@@ -561,7 +586,7 @@ cmd_status() {
   step "outbound from the miner network"
   local mb; mb=$(envget GHOST_MAILBOX_URL)
   echo "  packet size $(sudo docker network inspect flop-testnet_default -f '{{index .Options "com.docker.network.driver.mtu"}}' 2>/dev/null || echo '?') (wanted $MINER_MTU)"
-  [ -n "$mb" ] && echo "  $mb -> $(sudo timeout 60 docker run --rm --network flop-testnet_default --entrypoint node "$(envget FLOP_CLI)" -e "fetch(process.argv[1],{signal:AbortSignal.timeout(30000)}).then(r=>console.log('reachable (HTTP '+r.status+')')).catch(e=>console.log('FAILED: '+((e.cause&&e.cause.code)||e.name)))" "$mb" 2>/dev/null || echo 'test could not run')"
+  [ -n "$mb" ] && echo "  $mb -> $(net_probe "$mb")"
   step "autostart"
   if sudo test -f "$T/.paused"; then echo "  paused (FLOP Testnet - Start resumes it)"
   else echo "  $(sudo tail -n 1 "$T/keepalive.log" 2>/dev/null || echo 'no keepalive log yet (task not installed or not started)')"; fi

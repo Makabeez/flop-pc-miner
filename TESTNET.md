@@ -6,7 +6,7 @@
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 26 Nov 2026:** v0.1.0. These parts were tested: the pack download and SHA-256 check, account creation, the settings, decode-policy resolution against the live chain for Qwen3-4B, the model hash check, Compose validation and sponsor request signing. It has **not yet run end to end on a GPU**: the first real run is on the author's RTX 5080. Test FLOP has no value. Scoring starts at a block Flop hasn't announced, and nothing before it counts.
+> **Status, 30 Nov 2026:** script 0.2.6. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -80,7 +80,11 @@ powershell -ExecutionPolicy Bypass -File .\windows\testnet-autostart.ps1 -Remove
 wsl -d flop-miner -- sudo tail /opt/flop-testnet/keepalive.log                     # what it did
 ```
 
+While the miner runs, the loop also checks that the miner's own Docker network can reach Flop's mailbox. After Windows sleep or a network change, that network can stop connecting out while the PC itself still can; the miner then stays "up" but misses every channel. After two failed checks in a row (20 minutes), with the PC itself still reaching the mailbox, it restarts Docker and the miner, up to 3 times, then logs that you should run `wsl --shutdown`.
+
 It warns if a devnet autopilot task is still enabled: that one would put the devnet miner back on the GPU.
+
+After updating the script, restart the loop so it runs the new version: `wsl -d flop-miner -u root -- pkill -f "flop-testnet-miner.sh keepalive"`, then `Start-ScheduledTask "FLOP Testnet Autostart"` in PowerShell.
 
 ## Daily use
 
@@ -96,6 +100,8 @@ It warns if a devnet autopilot task is still enabled: that one would put the dev
 | `./flop-testnet-miner.sh keepalive` | (Autostart task) | the autostart loop |
 
 `status` runs Flop's `self-check.sh`. Its first FAIL line is the reason the gateway doesn't list your miner.
+
+**What you earned:** open your account on the explorer (`status` prints the link) and look at **Voucher balances → Miner inference fee** and **Pending block reward**. The **Compute Channels** tab lists the agents that opened channels to you. The explorer's "Balance" line can lag behind the chain (on 30 Nov it showed 0 while the account held 245 FLOP).
 
 ## Settings
 
@@ -117,6 +123,9 @@ Pass them in front of `setup` (they're saved):
 | Tunnel: `could not point … at the tunnel` | A DNS record with that name already exists in Cloudflare. Delete it, then `./flop-testnet-miner.sh tunnel`. |
 | `tunnel … exists but its credentials are not on this PC` | Delete that tunnel in Cloudflare (Zero Trust > Networks > Tunnels), then `./flop-testnet-miner.sh tunnel`. |
 | Self-check: `endpoint-ad … cannot reach the mailbox` and worker log `calibration check failed: WebSocket is not connected` | Connections from the miner's Docker network stall while the PC itself connects: WSL's packet size. 0.2.4 uses 1280 by default; run `./flop-testnet-miner.sh start` once to rebuild the network, then `status` shows "outbound from the miner network … reachable". |
+| Self-check `local-session`/`endpoint-ad` FAIL, worker log `No response received from RPC endpoint in 60s` and `cannot reach the mailbox`, while `status` shows "outbound from the miner network … FAILED: UND_ERR_CONNECT_TIMEOUT" | Docker's network stopped connecting out (usually after sleep or a network change). Autostart (0.2.6) restarts Docker by itself after 20 minutes. By hand: `wsl --shutdown` in PowerShell, then **FLOP Testnet - Start**. |
+| Worker log `computeChannel.MinerCapacityFullyReserved` (red `forceAck` lines on the explorer) | More agents opened channels at once than your capacity allows (each reserves a share of your calibrated cap). The agent gets its escrow back and the chain counts a failed ack against your miner; it clears as channels close. |
+| Worker log `[gpu] inventory not declared … got: NVIDIA GeForce RTX 5080, 16303` | Worker 0.1.544 expects a PCI device id that pack 20261126's GPU probe doesn't write. Display only; mining is unaffected. |
 | Public check doesn't answer 401 | `sudo journalctl -u flop-testnet-tunnel -n 30` and `./flop-testnet-miner.sh logs`. |
 
 ## Security
