@@ -77,13 +77,14 @@ const t128 = (s) => xxhashAsU8a(s, 128);
 const b128c = (u) => u8aConcat(blake2AsU8a(u, 128), u);
 const le = (b) => u8aToBigInt(b, { isLe: true });
 const flop = (x) => Number(x) / 1e18;
-async function freeBalance(pub) {
+async function accountInfo(pub) {
   const v = await rpc('state_getStorage', [u8aToHex(u8aConcat(t128('System'), t128('Account'), b128c(pub)))]);
-  if (!v) return 0n;
+  if (!v) return { nonce: 0n, spendable: 0n };
   const b = hexToU8a(v);
   const free = le(b.slice(16, 32)), frozen = le(b.slice(48, 64));
-  return free > frozen ? free - frozen : 0n;
+  return { nonce: le(b.slice(0, 4)), spendable: free > frozen ? free - frozen : 0n };
 }
+const freeBalance = async (pub) => (await accountInfo(pub)).spendable;
 async function agentVouchers(pub) {
   const v = await rpc('state_getStorage', [u8aToHex(u8aConcat(t128('Assets'), t128('Account'), b128c(hexToU8a(AGENT_VOUCHER)), b128c(pub)))]);
   return v ? le(hexToU8a(v).slice(0, 16)) : 0n;
@@ -196,7 +197,7 @@ async function alive(endpoint) {
 
 function runCli(bin, keystore, pw, cliArgs, timeoutMs) {
   return new Promise((resolve) => {
-    const child = spawn(bin, ['--network', 'testnet', '--rpc', RPC, '--rpc-timeout', '120000', '--keystore', keystore,
+    const child = spawn(bin, ['--network', 'testnet', '--rpc', RPC, '--rpc-timeout', '300000', '--keystore', keystore,
       '--password-env', 'FLOP_KEYSTORE_PASS', ...cliArgs], { env: { ...process.env, FLOP_KEYSTORE_PASS: pw }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout.on('data', (d) => { if (out.length < 200_000) out += d; });
@@ -281,6 +282,7 @@ for (let run = 1; run <= RUNS; run++) {
   if (!miner) { log('stop: no listed miner is up (or all failed twice in the last 6 h)'); break; }
 
   const vBefore = await agentVouchers(pub);
+  const nonceBefore = (await accountInfo(pub)).nonce;
   const startBlock = await headBlock();
   log(`run ${run}/${RUNS}: ${MAX_FLOP} FLOP to ${miner.name} (${miner.model}) at block ${startBlock}`);
   const r = await runCli(bin, KEYSTORE, pw, ['session', 'run', '--via', 'force', '--miner', miner.address, '--model', miner.model,
@@ -290,6 +292,13 @@ for (let run = 1; run <= RUNS; run++) {
   const channel = (typeof j.channel === 'string' && /^0x[0-9a-f]{64}$/i.test(j.channel)) ? j.channel : channelOf(r.out + r.err);
   log(`  CLI exit ${r.code}: ${j.reply !== undefined ? `reply ${JSON.stringify(String(j.reply).slice(0, 40))}, ` : ''}${j.settle_tx ? `settle ${j.settle_tx}, ` : ''}${j.verified_turns !== undefined ? `verified turns ${j.verified_turns}, ` : ''}channel ${channel || '?'}${r.code ? `; ${(j.error?.message || j.message || r.err).toString().replace(/\s+/g, ' ').slice(0, 160)}` : ''}`);
 
+  // Nothing signed on chain (nonce unchanged): the CLI never got as far as opening a channel, usually because the
+  // Testnet RPC was unreachable. Not the miner's fault and nothing to recover; stop and try again later.
+  const nonceAfter = await accountInfo(pub).then((a) => a.nonce).catch(() => null);
+  if (nonceAfter !== null && nonceAfter === nonceBefore) {
+    log('  nothing was sent on chain (nonce unchanged), so nothing was spent; the Testnet RPC is probably overloaded. Stopping; try again later');
+    break;
+  }
   // The chain decides: the Agent voucher rises by the escrow once the payment settles.
   let ok = false;
   const until = Date.now() + VERIFY_MS;

@@ -101,7 +101,7 @@ node flop-agent-spend.mjs             # spend down to ~1 FLOP
 What it does, and why:
 
 - **Its own patched CLI.** `flop session run` (CLI 0.10.5, SDK 0.14.0) gives up with `open submission outcome unknown` when the confirmation of its channel open is lost over the slow Testnet RPC, although the open landed. The prompt is never sent, nothing settles, the escrow sits in an unserved channel. The script installs its own copy of the CLI in `~/.flop-testnet/cli-0.10.5` and applies the fix from [vibeman247's guide](https://gist.github.com/vibeman247/5366c384b79ff8a8f907ec137516b2d4) to that copy only: carry on with the pre-computed channel id and wait up to 5 minutes for the channel to appear (a genuinely failed open still fails, with no second submission). It refuses any other SDK version and keeps the original as `.orig`.
-- **HTTPS RPC with a long timeout**, because the WebSocket endpoint times out from many networks.
+- **HTTPS RPC with a long timeout** (5 minutes to connect), because the WebSocket endpoint times out from many networks. A run that never reached the chain (your nonce unchanged) spent nothing: the script says so and stops without blaming the miner.
 - **Escrow above the force floor.** Miners don't acknowledge a forced channel below ~0.29 FLOP for 1,200 blocks, so `--max-flop` is 0.35 at least (default 0.8).
 - **The chain decides.** The CLI often reports `SESSION_FAILED` for a payment that settled, so a run counts only when your Agent voucher (asset `0x9eeb…76ee`) rises by the escrow.
 - **Miner rotation.** Proven miners go first; a miner whose endpoint is down is skipped; two failures in a row bench it for 6 hours; three failed runs in a row stop the script.
