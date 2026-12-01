@@ -105,7 +105,7 @@ What it does, and why:
 - **Escrow above the force floor.** Miners don't acknowledge a forced channel below ~0.29 FLOP for 1,200 blocks, so `--max-flop` is 0.35 at least (default 0.8).
 - **The chain decides.** The CLI often reports `SESSION_FAILED` for a payment that settled, so a run counts only when your Agent voucher (asset `0x9eeb…76ee`) rises by the escrow.
 - **Miner rotation.** Proven miners go first; a miner whose endpoint is down is skipped; two failures in a row bench it for 6 hours; three failed runs in a row stop the script.
-- **Escrow recovery.** A failed run's channel is remembered; once it has expired unserved, the next start finalizes it, which refunds the escrow minus a fee.
+- **Escrow recovery.** The CLI usually reclaims the escrow itself when a miner doesn't acknowledge in time; when it can't (the RPC answered 429), the channel is remembered and the next start (or the end of the session) sends the permissionless refund call: `expireForceOpen` once the miner missed its ack deadline, `timeout` once an acknowledged channel passed its max duration unsettled. `node flop-agent-spend.mjs --runs 0` does only that.
 - Never pays your own miner: list it in `~/.flop-testnet/exclude-miners` or `FLOP_EXCLUDE_MINERS=addr,addr` (the agent's own address is always excluded). Paying yourself is what Flop asks agents not to do.
 
 Log: `~/.flop-testnet/spend.log`. Miner records and channels to recover: `~/.flop-testnet/spend-state.json`. Keystore and password as for `flop-claim.mjs`.

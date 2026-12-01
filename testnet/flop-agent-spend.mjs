@@ -2,7 +2,7 @@
 // flop-agent-spend.mjs: spend your FLOP Testnet agent's balance on inference from independent miners, so it earns
 // Agent vouchers (one voucher unit per FLOP paid, counted from block 448,897) and the faucet's next grant unlocks.
 //
-//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3]
+//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3]   (--runs 0: only reclaim escrow)
 //
 // Each run opens a channel to a miner from agent-miners.json, sends one short prompt and settles. The escrow
 // (--max-flop) goes to the miner in full on a cooperative close; that is the cost of the run and what the voucher
@@ -53,7 +53,7 @@ mkdirSync(HOME, { recursive: true });
 const log = (m) => { const l = `${new Date().toISOString()} ${m}`; console.log(l); try { appendFileSync(LOG, l + '\n'); } catch {} };
 const die = (m) => { log(`error: ${m}`); process.exit(1); };
 if (!(MAX_FLOP >= 0.35 && MAX_FLOP <= 5)) die('--max-flop must be between 0.35 and 5 (below ~0.29 FLOP miners never acknowledge the channel)');
-if (!(RUNS >= 1 && RUNS <= 50)) die('--runs must be 1..50');
+if (!(RUNS >= 0 && RUNS <= 50)) die('--runs must be 0..50 (0 only reclaims escrow from earlier failed runs)');
 if (!(KEEP >= 0.1)) die('--keep must be at least 0.1 FLOP (fees)');
 if (!RPC.startsWith('https://')) die('FLOP_RPC_URL must be https://');
 
@@ -252,16 +252,75 @@ const v0 = await agentVouchers(pub);
 const bal0 = await freeBalance(pub);
 log(`agent ${address}: ${flop(bal0).toFixed(4)} FLOP spendable, ${flop(v0).toFixed(4)} Agent vouchers; ${miners.length} miners, ${MAX_FLOP} FLOP per run`);
 
-// Recover escrow from earlier failed runs whose channel has expired unserved (finalize refunds it, minus a fee).
-const head0 = await headBlock();
-for (const p of [...state.pending]) {
-  if (head0 < p.startBlock + p.maxDuration + 100) continue;
-  if (DRY) { log(`would finalize expired channel ${p.channel} (${p.escrow} FLOP to ${p.miner})`); continue; }
-  const r = await runCli(bin, KEYSTORE, pw, ['channel', 'finalize', p.channel, '--json'], 10 * 60_000);
-  log(`finalize ${p.channel}: exit ${r.code} ${(r.out + r.err).replace(/\s+/g, ' ').slice(0, 200)}`);
-  state.pending = state.pending.filter((x) => x.channel !== p.channel);
+// Recover escrow left in channels of earlier failed runs. Both calls are permissionless and refund the full
+// escrow (minus the fee of the call): expireForceOpen once a miner has missed its ack deadline, timeout once an
+// acknowledged channel passed its max duration without a settlement. Run with the CLI copy's own @polkadot/api.
+const RECOVER_JS = `import { readFileSync } from 'node:fs';
+import { ApiPromise, HttpProvider } from '@polkadot/api';
+import { Keyring } from '@polkadot/keyring';
+import { cryptoWaitReady } from '@polkadot/util-crypto';
+const [rpc, keystore, dry, ...ids] = process.argv.slice(2);
+const say = (o) => console.log(JSON.stringify(o));
+await cryptoWaitReady();
+const api = await ApiPromise.create({ provider: new HttpProvider(rpc, {}, 120000), noInitWarn: true });
+const ks = JSON.parse(readFileSync(keystore, 'utf8'));
+let pair = null, nonce = 0;
+if (dry !== 'dry') {
+  try {
+    pair = new Keyring({ type: 'sr25519', ss58Format: 42 }).addFromJson(ks);
+    pair.decodePkcs8(process.env.FLOP_KEYSTORE_PASS);
+  } catch (e) { say({ id: null, status: 'cannot unlock the keystore: ' + String(e.message || e).slice(0, 120) }); process.exit(0); }
+  nonce = (await api.rpc.system.accountNextIndex(pair.address)).toNumber();
+}
+const head = (await api.rpc.chain.getHeader()).number.toNumber();
+for (const id of ids) {
+  try {
+    const o = await api.query.computeChannel.channels(id);
+    if (o.isNone) { say({ id, status: 'closed' }); continue; }
+    const c = o.unwrap();
+    if (c.agent.toString() !== ks.address) { say({ id, status: 'not ours' }); continue; }
+    const st = c.state;
+    let call = null, due = 0;
+    if (st.type === 'PendingAck') { due = st.asPendingAck.ackDeadline.toNumber(); call = 'expireForceOpen'; }
+    else if (st.type === 'Open') { due = c.openedAt.toNumber() + c.sla.maxDuration.toNumber(); call = 'timeout'; }
+    else { say({ id, status: 'state ' + st.type }); continue; }
+    if (head <= due) { say({ id, status: 'wait', call, due, head }); continue; }
+    if (!pair) { say({ id, status: 'due', call }); continue; }
+    const hash = await api.tx.computeChannel[call](id).signAndSend(pair, { nonce: nonce++ });
+    say({ id, status: 'submitted', call, tx: hash.toHex() });
+  } catch (e) { say({ id, status: 'error', error: String(e.message || e).slice(0, 200) }); }
+}
+process.exit(0);
+`;
+async function recoverPending() {
+  // A refund sent less than 30 min ago is left alone; the channel is dropped only once the chain shows it closed.
+  const due = state.pending.filter((p) => !(p.sentAt && Date.now() - p.sentAt < 30 * 60_000));
+  if (!due.length) return;
+  const helper = join(CLI_DIR, 'recover-channels.mjs');
+  writeFileSync(helper, RECOVER_JS);
+  const r = await new Promise((resolve) => {
+    const child = spawn(process.execPath, [helper, RPC, KEYSTORE, DRY ? 'dry' : 'live', ...due.map((p) => p.channel)],
+      { cwd: CLI_DIR, env: { ...process.env, FLOP_KEYSTORE_PASS: pw || '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { if (err.length < 4000) err += d; });
+    const t = setTimeout(() => child.kill('SIGTERM'), 10 * 60_000);
+    child.on('close', () => { clearTimeout(t); resolve(out || `{"id":null,"status":"helper failed"}`); if (!out) log(`recovery helper failed: ${(err.split('\n').find((l) => /Error/.test(l)) || err).trim().slice(0, 200)}`); });
+  });
+  for (const line of r.split('\n')) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (o.id === null) { log(`recover: ${o.status}`); continue; }
+    const p = state.pending.find((x) => x.channel === o.id);
+    if (!p) continue;
+    if (o.status === 'submitted') { p.sentAt = Date.now(); log(`recover ${o.id}: ${o.call} sent (${p.escrow} FLOP back from ${p.miner}), tx ${o.tx}`); }
+    else if (o.status === 'wait') log(`recover ${o.id}: ${o.call} possible after block ${o.due} (now ${o.head})`);
+    else if (o.status === 'due') log(`recover ${o.id}: ${o.call} is due (dry run, not sent)`);
+    else log(`recover ${o.id}: ${o.status}${o.error ? ` ${o.error}` : ''}`);
+    if (['closed', 'not ours'].includes(o.status) || o.status.startsWith('state ')) state.pending = state.pending.filter((x) => x.channel !== o.id);
+  }
   saveState(state);
 }
+await recoverPending();
 
 if (DRY) {
   for (const m of miners) log(`miner ${m.name} (${m.model}) ${m.endpoint}: ${(await alive(m.endpoint)) ? 'up (401)' : 'DOWN'}; record ${JSON.stringify(state.miners[m.address] || {})}`);
@@ -314,12 +373,13 @@ for (let run = 1; run <= RUNS; run++) {
     log(`  settled on chain: +${MAX_FLOP} Agent vouchers`);
   } else {
     failsInRow++; rec.fail++; rec.streak = (rec.streak || 0) + 1; rec.lastFail = Date.now();
-    if (channel) state.pending.push({ channel, startBlock, maxDuration: MAX_DURATION, miner: miner.name, escrow: MAX_FLOP });
-    log(`  not settled (no voucher within ${VERIFY_MS / 60000} min)${channel ? '; channel kept to finalize after it expires' : ''}`);
+    if (channel && !state.pending.some((x) => x.channel === channel)) state.pending.push({ channel, startBlock, maxDuration: MAX_DURATION, miner: miner.name, escrow: MAX_FLOP });
+    log(`  not settled (no voucher within ${VERIFY_MS / 60000} min)${channel ? '; channel kept, its escrow is reclaimed once the chain allows' : ''}`);
   }
   saveState(state);
   if (failsInRow >= 3) { log('stop: 3 failed runs in a row; try again later'); break; }
 }
+await recoverPending();
 const v1 = await agentVouchers(pub), bal1 = await freeBalance(pub);
 log(`done: ${settled} settled; Agent vouchers ${flop(v0).toFixed(4)} -> ${flop(v1).toFixed(4)}; ${flop(bal1).toFixed(4)} FLOP spendable`);
 log(`check it: https://testnet.flopscan.io/account/${address}`);
