@@ -1,0 +1,9 @@
+{
+  "_note": "Independent miners the spender pays, best first. From flop-labs/network#1884 and vibeman247's guide; each one answered 401 at /session/info and had paid settlements on chain on 1 Dec 2026. Never list your own miner here.",
+  "miners": [
+    { "name": "ada-02", "model": "qwen/qwen3-14b", "address": "5GeVBuys6RPFED34XjiF2brn4aE6Rphnxu6PVm5N25zysdWh", "endpoint": "https://ada-02.trenddddd.com" },
+    { "name": "no202", "model": "qwen/qwen3-8b", "address": "5CD2biTNt2kaPhmg3YSf3rgq4b8Ma9P7RUBrHTafMzKi2NWq", "endpoint": "https://no202.flopnode202.shop" },
+    { "name": "q4b-01", "model": "qwen/qwen3-4b", "address": "5GRRXhGwJHSU73uFDPHSiQHnZFk4yj7qG4a72NYScy5nLr1s", "endpoint": "https://q4b-01.trenddddd.com" },
+    { "name": "div-02", "model": "qwen/qwen3-14b", "address": "5CURWY8CRR5EB7pfkGX7DcLgECKTVhaa9X7KP1fBtwL8Vn14", "endpoint": "https://div-02.trenddddd.com" }
+  ]
+}

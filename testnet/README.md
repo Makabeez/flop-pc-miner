@@ -85,6 +85,40 @@ Or with cron (`crontab -e`): `25 11 * * * cd /path/to/flop-pc-miner/testnet && n
 
 Pick a time just after your first successful claim. The password has to be readable without a prompt (`FLOP_KEY_PASSWORD_FILE` or `~/.flop-testnet/.pw`, mode 600).
 
+## Spend it: `flop-agent-spend.mjs`
+
+The faucet's next grant needs the previous one spent (`agent_spend_missing`), and Agent vouchers count only FLOP your agent actually pays for compute. `flop-agent-spend.mjs` spends it: each run opens a channel to an independent miner from [`agent-miners.json`](agent-miners.json), sends one short prompt and settles. The escrow (0.8 FLOP by default) goes to the miner and comes back to you as 0.8 Agent vouchers.
+
+```bash
+cd /path/to/flop-pc-miner/testnet
+git pull && npm install
+echo <your own miner address> >> ~/.flop-testnet/exclude-miners   # never pay yourself (skip if you run no miner)
+node flop-agent-spend.mjs --dry-run   # installs and patches its CLI, checks miners, spends nothing
+node flop-agent-spend.mjs --runs 1    # one paid run, up to ~25 min
+node flop-agent-spend.mjs             # spend down to ~1 FLOP
+```
+
+What it does, and why:
+
+- **Its own patched CLI.** `flop session run` (CLI 0.10.5, SDK 0.14.0) gives up with `open submission outcome unknown` when the confirmation of its channel open is lost over the slow Testnet RPC, although the open landed. The prompt is never sent, nothing settles, the escrow sits in an unserved channel. The script installs its own copy of the CLI in `~/.flop-testnet/cli-0.10.5` and applies the fix from [vibeman247's guide](https://gist.github.com/vibeman247/5366c384b79ff8a8f907ec137516b2d4) to that copy only: carry on with the pre-computed channel id and wait up to 5 minutes for the channel to appear (a genuinely failed open still fails, with no second submission). It refuses any other SDK version and keeps the original as `.orig`.
+- **HTTPS RPC with a long timeout**, because the WebSocket endpoint times out from many networks.
+- **Escrow above the force floor.** Miners don't acknowledge a forced channel below ~0.29 FLOP for 1,200 blocks, so `--max-flop` is 0.35 at least (default 0.8).
+- **The chain decides.** The CLI often reports `SESSION_FAILED` for a payment that settled, so a run counts only when your Agent voucher (asset `0x9eeb…76ee`) rises by the escrow.
+- **Miner rotation.** Proven miners go first; a miner whose endpoint is down is skipped; two failures in a row bench it for 6 hours; three failed runs in a row stop the script.
+- **Escrow recovery.** A failed run's channel is remembered; once it has expired unserved, the next start finalizes it, which refunds the escrow minus a fee.
+- Never pays your own miner: list it in `~/.flop-testnet/exclude-miners` or `FLOP_EXCLUDE_MINERS=addr,addr` (the agent's own address is always excluded). Paying yourself is what Flop asks agents not to do.
+
+Log: `~/.flop-testnet/spend.log`. Miner records and channels to recover: `~/.flop-testnet/spend-state.json`. Keystore and password as for `flop-claim.mjs`.
+
+Daily, after the claim (PM2):
+
+```bash
+pm2 start "$PWD/flop-agent-spend.mjs" --name flop-testnet-spend --cwd "$PWD" --cron-restart "40 11 * * *" --no-autorestart
+pm2 save
+```
+
+The miner list is a snapshot (1 Dec 2026). Miners come and go: edit `agent-miners.json`, or check [flop-labs/network#1884](https://github.com/flop-labs/network/issues/1884) for miners that have settled for others.
+
 ## How it works
 
 1. `GET /chain` on faucet.flop.network: refuses unless it reports `testnet` with genesis `0x918abd58…cfd800`.
@@ -98,5 +132,6 @@ Flop hasn't documented this format yet. It follows the community reports in [flo
 ## Security
 
 - The keystore stays encrypted on disk. The script never prints or writes the password, the secret key or a seed phrase.
-- Network calls go only to `faucet.flop.network` (override with `FLOP_FAUCET_URL`) and, with `--technocore`, `faucet.technocore.chat` (override with `FLOP_TECHNOCORE_URL`, https only).
+- `flop-claim.mjs` talks only to `faucet.flop.network` (override with `FLOP_FAUCET_URL`) and, with `--technocore`, `faucet.technocore.chat` (override with `FLOP_TECHNOCORE_URL`, https only).
+- `flop-agent-spend.mjs` talks to the Testnet RPC (`FLOP_RPC_URL`, https only), the npm registry (once, for its CLI copy) and the miners in `agent-miners.json`; the CLI gets the keystore password through an environment variable, never on its command line.
 - Never paste a seed phrase or keystore into a website, a form or a chat.
