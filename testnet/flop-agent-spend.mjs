@@ -3,7 +3,9 @@
 // Agent vouchers (one voucher unit per FLOP paid, counted from block 448,897) and the faucet's next grant unlocks.
 //
 //   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3] [--only <miner name>]
-//   (--runs 0: only reclaim escrow; --only: pay just that miner from agent-miners.json)
+//   [--max-fee-multiplier 2.0]
+//   (--runs 0: only reclaim escrow; --only: pay just that miner from agent-miners.json; no channel is opened while
+//   the chain's fee multiplier is above --max-fee-multiplier, because miners refuse sessions then)
 //
 // Each run opens a channel to a miner from agent-miners.json, sends one short prompt and settles. The escrow
 // (--max-flop) goes to the miner in full on a cooperative close; that is the cost of the run and what the voucher
@@ -49,6 +51,9 @@ const DRY = flag('--dry-run');
 const MAX_FLOP = Number(opt('--max-flop', '0.8'));
 const RUNS = Number(opt('--runs', '12'));
 const KEEP = Number(opt('--keep', '0.3'));
+// Miners pause direct sessions while the chain's fee multiplier is high (no202 on 2 Dec: 503 fee_multiplier_spike,
+// 3.67x against a 2.05x circuit breaker), so a channel opened then is acknowledged but never served.
+const MAX_FEE_MULT = Number(opt('--max-fee-multiplier', '2.0'));
 
 mkdirSync(HOME, { recursive: true });
 const log = (m) => { const l = `${new Date().toISOString()} ${m}`; console.log(l); try { appendFileSync(LOG, l + '\n'); } catch {} };
@@ -56,6 +61,7 @@ const die = (m) => { log(`error: ${m}`); process.exit(1); };
 if (!(MAX_FLOP >= 0.35 && MAX_FLOP <= 5)) die('--max-flop must be between 0.35 and 5 (below ~0.29 FLOP miners never acknowledge the channel)');
 if (!(RUNS >= 0 && RUNS <= 50)) die('--runs must be 0..50 (0 only reclaims escrow from earlier failed runs)');
 if (!(KEEP >= 0.1)) die('--keep must be at least 0.1 FLOP (fees)');
+if (!(MAX_FEE_MULT >= 1 && MAX_FEE_MULT <= 100)) die('--max-fee-multiplier must be between 1 and 100');
 if (!RPC.startsWith('https://')) die('FLOP_RPC_URL must be https://');
 
 // ---- chain reads over plain HTTPS JSON-RPC (the WebSocket endpoint times out from many networks) ----
@@ -91,6 +97,10 @@ async function agentVouchers(pub) {
   return v ? le(hexToU8a(v).slice(0, 16)) : 0n;
 }
 const headBlock = async () => parseInt((await rpc('chain_getHeader')).number, 16);
+async function feeMultiplier() {
+  const v = await rpc('state_getStorage', [u8aToHex(u8aConcat(t128('TransactionPayment'), t128('NextFeeMultiplier')))]);
+  return v ? Number(le(hexToU8a(v))) / 1e18 : 1;
+}
 
 // ---- the pinned, patched CLI ----
 const OPTIMISTIC = [
@@ -274,7 +284,7 @@ if (!DRY) {
 const state = loadState();
 const v0 = await agentVouchers(pub);
 const bal0 = await freeBalance(pub);
-log(`agent ${address}: ${flop(bal0).toFixed(4)} FLOP spendable, ${flop(v0).toFixed(4)} Agent vouchers; ${miners.length} miners, ${MAX_FLOP} FLOP per run`);
+log(`agent ${address}: ${flop(bal0).toFixed(4)} FLOP spendable, ${flop(v0).toFixed(4)} Agent vouchers; ${miners.length} miners, ${MAX_FLOP} FLOP per run; chain fee multiplier ${(await feeMultiplier()).toFixed(2)}x (runs only at or below ${MAX_FEE_MULT}x)`);
 
 // Recover escrow left in channels of earlier failed runs. Both calls are permissionless and refund the full
 // escrow (minus the fee of the call): expireForceOpen once a miner has missed its ack deadline, timeout once an
@@ -357,6 +367,8 @@ let settled = 0, failsInRow = 0;
 for (let run = 1; run <= RUNS; run++) {
   const bal = await freeBalance(pub);
   if (flop(bal) < MAX_FLOP + KEEP) { log(`stop: ${flop(bal).toFixed(4)} FLOP left, below ${MAX_FLOP} + ${KEEP} kept for fees`); break; }
+  const fm = await feeMultiplier();
+  if (fm > MAX_FEE_MULT) { log(`stop: chain fee multiplier ${fm.toFixed(2)}x is above ${MAX_FEE_MULT}x; miners pause direct sessions while fees spike, so nothing was opened. Try again later`); break; }
   const now = Date.now();
   const order = [...miners].filter((m) => { const r = state.miners[m.address] || {}; return ONLY || !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
     .sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1]; });
