@@ -2,7 +2,7 @@
 // flop-agent-spend.mjs: spend your FLOP Testnet agent's balance on inference from independent miners, so it earns
 // Agent vouchers (one voucher unit per FLOP paid, counted from block 448,897) and the faucet's next grant unlocks.
 //
-//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3] [--only <miner name>]
+//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--max-escrow 5] [--runs 12] [--keep 0.3] [--only <miner name>]
 //   [--max-fee-multiplier 2.0]
 //   (--runs 0: only reclaim escrow; --only: pay just that miner from agent-miners.json; no channel is opened while
 //   the chain's fee multiplier is above --max-fee-multiplier, because miners refuse sessions then)
@@ -49,6 +49,10 @@ const flag = (n) => args.includes(n);
 const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
 const DRY = flag('--dry-run');
 const MAX_FLOP = Number(opt('--max-flop', '0.8'));
+// Miners set their own minimum escrow in their standing offer (2 Dec 2026: 3.5 to 4.5 FLOP for the listed ones)
+// and never acknowledge a channel below it. Each run pays max(--max-flop, the miner's minimum), up to --max-escrow.
+const MAX_ESCROW = Number(opt('--max-escrow', '5'));
+const OFFERS = (process.env.FLOP_OFFER_INDEXER_URL || 'https://mailbox.testnet.flop.network').replace(/\/+$/, '');
 const RUNS = Number(opt('--runs', '12'));
 const KEEP = Number(opt('--keep', '0.3'));
 // Miners pause direct sessions while the chain's fee multiplier is high (no202 on 2 Dec: 503 fee_multiplier_spike,
@@ -59,6 +63,8 @@ mkdirSync(HOME, { recursive: true });
 const log = (m) => { const l = `${new Date().toISOString()} ${m}`; console.log(l); try { appendFileSync(LOG, l + '\n'); } catch {} };
 const die = (m) => { log(`error: ${m}`); process.exit(1); };
 if (!(MAX_FLOP >= 0.35 && MAX_FLOP <= 5)) die('--max-flop must be between 0.35 and 5 (below ~0.29 FLOP miners never acknowledge the channel)');
+if (!(MAX_ESCROW >= MAX_FLOP && MAX_ESCROW <= 50)) die('--max-escrow must be at least --max-flop and at most 50');
+if (!OFFERS.startsWith('https://')) die('FLOP_OFFER_INDEXER_URL must be https://');
 if (!(RUNS >= 0 && RUNS <= 50)) die('--runs must be 0..50 (0 only reclaims escrow from earlier failed runs)');
 if (!(KEEP >= 0.1)) die('--keep must be at least 0.1 FLOP (fees)');
 if (!(MAX_FEE_MULT >= 1 && MAX_FEE_MULT <= 100)) die('--max-fee-multiplier must be between 1 and 100');
@@ -95,6 +101,17 @@ const freeBalance = async (pub) => (await accountInfo(pub)).spendable;
 async function agentVouchers(pub) {
   const v = await rpc('state_getStorage', [u8aToHex(u8aConcat(t128('Assets'), t128('Account'), b128c(hexToU8a(AGENT_VOUCHER)), b128c(pub)))]);
   return v ? le(hexToU8a(v).slice(0, 16)) : 0n;
+}
+// The miner's newest standing offer for this model, as agents see it in the mailbox: its minimum escrow in FLOP,
+// or null when it lists none (then --max-flop is used).
+async function minEscrowOf(m) {
+  try {
+    const r = await fetch(`${OFFERS}/api/session-offers?miner=${m.address}&limit=10`, { signal: AbortSignal.timeout(20_000) });
+    const rows = ((await r.json())?.data || []).map((x) => x.offer).filter((o) => o && o.miner === m.address);
+    if (!rows.length) return null;
+    const o = rows.sort((a, b) => Number(b.expiry) - Number(a.expiry))[0];
+    return Number(BigInt(o.minEscrow)) / 1e18;
+  } catch { return null; }
 }
 const headBlock = async () => parseInt((await rpc('chain_getHeader')).number, 16);
 async function feeMultiplier() {
@@ -284,7 +301,7 @@ if (!DRY) {
 const state = loadState();
 const v0 = await agentVouchers(pub);
 const bal0 = await freeBalance(pub);
-log(`agent ${address}: ${flop(bal0).toFixed(4)} FLOP spendable, ${flop(v0).toFixed(4)} Agent vouchers; ${miners.length} miners, ${MAX_FLOP} FLOP per run; chain fee multiplier ${(await feeMultiplier()).toFixed(2)}x (runs only at or below ${MAX_FEE_MULT}x)`);
+log(`agent ${address}: ${flop(bal0).toFixed(4)} FLOP spendable, ${flop(v0).toFixed(4)} Agent vouchers; ${miners.length} miners, ${MAX_FLOP} to ${MAX_ESCROW} FLOP per run (each miner's minimum); chain fee multiplier ${(await feeMultiplier()).toFixed(2)}x (runs only at or below ${MAX_FEE_MULT}x)`);
 
 // Recover escrow left in channels of earlier failed runs. Both calls are permissionless and refund the full
 // escrow (minus the fee of the call): expireForceOpen once a miner has missed its ack deadline, timeout once an
@@ -357,7 +374,7 @@ async function recoverPending() {
 await recoverPending();
 
 if (DRY) {
-  for (const m of miners) log(`miner ${m.name} (${m.model}) ${m.endpoint}: ${(await alive(m.endpoint)) ? 'up (401)' : 'DOWN'}; record ${JSON.stringify(state.miners[m.address] || {})}`);
+  for (const m of miners) log(`miner ${m.name} (${m.model}) ${m.endpoint}: ${(await alive(m.endpoint)) ? 'up (401)' : 'DOWN'}; asks at least ${(await minEscrowOf(m)) ?? '?'} FLOP; record ${JSON.stringify(state.miners[m.address] || {})}`);
   log(`dry run: CLI ${CLI_VERSION} patched and ready at ${bin}; nothing spent`);
   process.exit(0);
 }
@@ -367,21 +384,28 @@ let settled = 0, failsInRow = 0;
 for (let run = 1; run <= RUNS; run++) {
   const bal = await freeBalance(pub);
   if (flop(bal) < MAX_FLOP + KEEP) { log(`stop: ${flop(bal).toFixed(4)} FLOP left, below ${MAX_FLOP} + ${KEEP} kept for fees`); break; }
+  const budget = Math.min(MAX_ESCROW, flop(bal) - KEEP);
   const fm = await feeMultiplier();
   if (fm > MAX_FEE_MULT) { log(`stop: chain fee multiplier ${fm.toFixed(2)}x is above ${MAX_FEE_MULT}x; miners pause direct sessions while fees spike, so nothing was opened. Try again later`); break; }
   const now = Date.now();
   const order = [...miners].filter((m) => { const r = state.miners[m.address] || {}; return ONLY || !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
     .sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1]; });
-  let miner = null;
-  for (const m of order) { if (await alive(m.endpoint)) { miner = m; break; } log(`miner ${m.name}: endpoint down, skipped`); }
-  if (!miner) { log('stop: no listed miner is up (or all failed twice in the last 6 h)'); break; }
+  let miner = null, escrow = MAX_FLOP;
+  for (const m of order) {
+    const min = await minEscrowOf(m);
+    const need = Math.max(MAX_FLOP, min ?? 0);
+    if (need > budget) { log(`miner ${m.name}: asks at least ${min} FLOP, above this run's budget ${budget.toFixed(4)} (--max-escrow ${MAX_ESCROW}); skipped`); continue; }
+    if (!(await alive(m.endpoint))) { log(`miner ${m.name}: endpoint down, skipped`); continue; }
+    miner = m; escrow = Math.ceil(need * 1e4) / 1e4; break;
+  }
+  if (!miner) { log('stop: no listed miner is up and affordable (or all failed twice in the last 6 h)'); break; }
 
   const vBefore = await agentVouchers(pub);
   const nonceBefore = (await accountInfo(pub)).nonce;
   const startBlock = await headBlock();
-  log(`run ${run}/${RUNS}: ${MAX_FLOP} FLOP to ${miner.name} (${miner.model}) at block ${startBlock}`);
+  log(`run ${run}/${RUNS}: ${escrow} FLOP to ${miner.name} (${miner.model}) at block ${startBlock}`);
   const r = await runCli(bin, KEYSTORE, pw, ['session', 'run', '--via', 'force', '--miner', miner.address, '--model', miner.model,
-    '--endpoint', miner.endpoint, '--prompt', 'Say hello in exactly one word.', '--max-flop', String(MAX_FLOP),
+    '--endpoint', miner.endpoint, '--prompt', 'Say hello in exactly one word.', '--max-flop', String(escrow),
     '--max-tokens', '16', '--max-duration', String(MAX_DURATION), '--json'], RUN_TIMEOUT_MS);
   // Full CLI output per run, for diagnosis (the console line is cut). The password is never on the command line.
   const runLog = join(HOME, 'runs', `${new Date().toISOString().replace(/[:.]/g, '-')}-${miner.name}.log`);
@@ -402,17 +426,17 @@ for (let run = 1; run <= RUNS; run++) {
   const until = Date.now() + VERIFY_MS;
   for (;;) {
     const v = await agentVouchers(pub).catch(() => vBefore);
-    if (flop(v - vBefore) >= MAX_FLOP * 0.99) { ok = true; break; }
+    if (flop(v - vBefore) >= escrow * 0.99) { ok = true; break; }
     if (Date.now() > until) break;
     await new Promise((res) => setTimeout(res, 30_000));
   }
   const rec = state.miners[miner.address] || (state.miners[miner.address] = { name: miner.name, ok: 0, fail: 0, streak: 0 });
   if (ok) {
     settled++; failsInRow = 0; rec.ok++; rec.streak = 0;
-    log(`  settled on chain: +${MAX_FLOP} Agent vouchers`);
+    log(`  settled on chain: +${escrow} Agent vouchers`);
   } else {
     failsInRow++; rec.fail++; rec.streak = (rec.streak || 0) + 1; rec.lastFail = Date.now();
-    if (channel && !state.pending.some((x) => x.channel === channel)) state.pending.push({ channel, startBlock, maxDuration: MAX_DURATION, miner: miner.name, escrow: MAX_FLOP });
+    if (channel && !state.pending.some((x) => x.channel === channel)) state.pending.push({ channel, startBlock, maxDuration: MAX_DURATION, miner: miner.name, escrow });
     log(`  not settled (no voucher within ${VERIFY_MS / 60000} min)${channel ? '; channel kept, its escrow is reclaimed once the chain allows' : ''}`);
   }
   saveState(state);
