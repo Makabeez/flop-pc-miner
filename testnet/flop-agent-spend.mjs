@@ -2,7 +2,8 @@
 // flop-agent-spend.mjs: spend your FLOP Testnet agent's balance on inference from independent miners, so it earns
 // Agent vouchers (one voucher unit per FLOP paid, counted from block 448,897) and the faucet's next grant unlocks.
 //
-//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3]   (--runs 0: only reclaim escrow)
+//   node flop-agent-spend.mjs [--dry-run] [--max-flop 0.8] [--runs 12] [--keep 0.3] [--only <miner name>]
+//   (--runs 0: only reclaim escrow; --only: pay just that miner from agent-miners.json)
 //
 // Each run opens a channel to a miner from agent-miners.json, sends one short prompt and settles. The escrow
 // (--max-flop) goes to the miner in full on a cooperative close; that is the cost of the run and what the voucher
@@ -229,6 +230,8 @@ for (const m of miners) {
     die(`bad entry in ${minersFile}: ${JSON.stringify(m)}`);
 }
 miners = miners.filter((m) => !exclude.has(m.address));
+const ONLY = opt('--only', '');
+if (ONLY) { miners = miners.filter((m) => m.name === ONLY); if (!miners.length) die(`--only ${ONLY}: no such miner in ${minersFile} (or it is excluded)`); }
 if (!miners.length) die('no miner left to pay after FLOP_EXCLUDE_MINERS');
 
 const genesis = await rpc('chain_getBlockHash', [0]).catch((e) => die(e.message));
