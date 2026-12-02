@@ -337,7 +337,7 @@ for (let run = 1; run <= RUNS; run++) {
   const bal = await freeBalance(pub);
   if (flop(bal) < MAX_FLOP + KEEP) { log(`stop: ${flop(bal).toFixed(4)} FLOP left, below ${MAX_FLOP} + ${KEEP} kept for fees`); break; }
   const now = Date.now();
-  const order = [...miners].filter((m) => { const r = state.miners[m.address] || {}; return !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
+  const order = [...miners].filter((m) => { const r = state.miners[m.address] || {}; return ONLY || !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
     .sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1]; });
   let miner = null;
   for (const m of order) { if (await alive(m.endpoint)) { miner = m; break; } log(`miner ${m.name}: endpoint down, skipped`); }
