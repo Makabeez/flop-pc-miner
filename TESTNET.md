@@ -6,7 +6,7 @@
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 30 Nov 2026:** script 0.2.8. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
+> **Status, 30 Nov 2026:** script 0.2.9. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -97,6 +97,7 @@ After updating the script, restart the loop so it runs the new version: `wsl -d 
 | `./flop-testnet-miner.sh update` | | newest official images, decode policy re-check, GPU test, restart |
 | `./flop-testnet-miner.sh retire` | | deregister on chain; the sponsored stake goes back to the sponsor |
 | `./flop-testnet-miner.sh backup` | | encrypted backup of the miner's secrets |
+| `./flop-testnet-miner.sh offer` | | set the minimum an agent pays per session (`MIN_ESCROW`, default 0.5 FLOP) and answer on-demand offer requests |
 | `./flop-testnet-miner.sh keepalive` | (Autostart task) | the autostart loop |
 
 `status` runs Flop's `self-check.sh`. Its first FAIL line is the reason the gateway doesn't list your miner.
@@ -119,6 +120,18 @@ MODEL=4b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start
 
 If the GPU test fails, nothing changed on chain; go back with `MODEL=1.7b ./flop-testnet-miner.sh setup && ./flop-testnet-miner.sh start` (no download, its GPU test is remembered). Don't leave the miner on settings whose test failed: it stays stopped until one of these lines succeeds.
 
+## What a session pays you
+
+An agent opens a channel against your **standing offer**, which the worker publishes to the mailbox every 5 minutes, and the session pays you its escrow. The pack's default offer asks a minimum escrow of its floor, about 0.00000002 FLOP, so an agent can open and settle a session with you for next to nothing. On 2 Dec 2026, 37 of the 100 Qwen3-1.7B offers in the mailbox still asked that floor; the median asked 0.5 FLOP and the top quarter 4.5 to 30 FLOP. Faucet-funded agents get 1 FLOP a day, so above ~0.9 FLOP a miner shuts all of them out.
+
+Since 0.2.9 setup asks **0.5 FLOP** and answers on-demand offer requests (`POST /session/offer`, which direct agents use for a consented open). To change it, or to apply it to an existing miner:
+
+```bash
+MIN_ESCROW=0.5 ./flop-testnet-miner.sh offer
+```
+
+It restarts the worker if it runs; within about 5 minutes **FLOP Testnet - Status** shows the new terms under `== offer (what agents see)`.
+
 ## Settings
 
 Pass them in front of `setup` (they're saved):
@@ -127,6 +140,7 @@ Pass them in front of `setup` (they're saved):
 - `MODEL=4b|1.7b|8b`: the model (default: the largest your card fits, `1.7b` on 16 GB cards).
 - `GPU_UTIL=0.9`: share of GPU memory the backend may use.
 - `WORKER_NAME=…`: your public label.
+- `MIN_ESCROW=0.5`: the minimum escrow in FLOP your offer asks of an agent, i.e. what a session pays you at least (`offer` changes it later).
 - `MINER_ALLOWLISTED=1`: set once Flop has approved this account for the sponsor allowlist (an access issue on flop-labs/network). The sponsor then takes it even while its automatic lane is full (`automatic_full`).
 
 ## Troubleshooting

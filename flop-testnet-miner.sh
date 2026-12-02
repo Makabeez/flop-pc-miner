@@ -31,16 +31,19 @@
 #                                     10 min it starts the miner if it is down, and the first time only once the
 #                                     sponsor is open. `down` pauses it, `start` resumes it. Log: /opt/flop-testnet/keepalive.log
 #   ./flop-testnet-miner.sh backup    encrypted copy of the miner's secrets (passphrase), to keep off this PC
+#   ./flop-testnet-miner.sh offer     set the minimum an agent pays per session (MIN_ESCROW, default 0.5 FLOP) and
+#                                     answer on-demand offer requests; restarts the worker if it runs
 #   ./flop-testnet-miner.sh version
 #
 # Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
 # Cloudflare account, required the first time), MODEL=4b|1.7b|8b, WORKER_NAME=<public label>, GPU_UTIL=0.9,
 # MINER_ALLOWLISTED=1 once Flop has put this account on the sponsor allowlist (sponsors past `automatic_full`).
+# MIN_ESCROW=0.5: the minimum escrow (FLOP) your standing offer asks of an agent; the session's pay.
 # Test FLOP has no value; scoring starts at a block Flop has not announced yet. The devnet miner and this
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.8
+VERSION=0.2.9
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -267,6 +270,10 @@ cmd_setup() {
   envset SESSION_PUBLIC_HOST "$host"
   envset GPU_MEMORY_UTILIZATION "${GPU_UTIL:-$M_UTIL}"
   envset NET_MTU "$MINER_MTU"
+  # Offer terms: the pack's default minimum escrow is its BasePerTurn+1 floor (~0.00000002 FLOP), so an agent can
+  # open and settle a session for next to nothing. MIN_ESCROW sets what a session pays at least (see cmd_offer).
+  [ -n "$(envget SESSION_OFFER_MIN_ESCROW_FLOP)" ] && [ -z "${MIN_ESCROW:-}" ] || envset SESSION_OFFER_MIN_ESCROW_FLOP "$(min_escrow)"
+  envset SESSION_OFFER_ON_DEMAND 1
   [[ "$(envget INFERENCE_API_KEY)" =~ ^[0-9a-f]{64}$ ]] || envset INFERENCE_API_KEY "$(openssl rand -hex 32)"
   [[ "$(envget SESSION_AUTH_TOKEN)" =~ ^[0-9a-f]{64}$ ]] || envset SESSION_AUTH_TOKEN "$(openssl rand -hex 32)"
   # decode-policy.sh fills these for MODEL_HASH; empty them so a model change takes the new model's policy.
@@ -590,6 +597,9 @@ cmd_status() {
   step "gateway catalog"
   curl -fsS -m 20 "$GATEWAY/v1/models" | jq -r --arg s "$(envget OPENROUTER_MODEL_SLUG)" \
     '[.data[].id] | "  serves: \(join(", "))" + (if index($s) then "" else "  ($s not listed yet)" end)' 2>/dev/null || echo "  gateway unreachable"
+  step "offer (what agents see)"
+  local ol; ol=$(offer_line || true); echo "  ${ol:-not listed in the mailbox right now}"
+  echo "  on-demand POST /session/offer -> $(curl -s -o /dev/null -m 15 -w '%{http_code}' -X POST "https://$(envget SESSION_PUBLIC_HOST)/session/offer" || echo '?')"
   step "tunnel"; echo "  $TUNNEL_UNIT: $(systemctl is-active "$TUNNEL_UNIT" 2>/dev/null || true), https://$(envget SESSION_PUBLIC_HOST)/session/info -> $(public_code)"
   step "containers"; compose ps --format 'table {{.Service}}\t{{.Status}}' 2>/dev/null || true
   step "outbound from the miner network"
@@ -633,6 +643,32 @@ cmd_update() {
   fi
 }
 
+# The minimum escrow agents must offer: MIN_ESCROW, else the saved value, else 0.5 FLOP. On 2 Dec 2026 the 100
+# Qwen3-1.7B offers in the mailbox asked: 37 the pack floor (~0.00000002), median 0.5, top quarter 4.5 to 30.
+# Agents get 1 FLOP a day from the faucet, so above ~0.9 a miner shuts out every faucet-funded agent.
+min_escrow() {
+  local m=${MIN_ESCROW:-$(envget SESSION_OFFER_MIN_ESCROW_FLOP)}; m=${m:-0.5}
+  [[ "$m" =~ ^[0-9]+(\.[0-9]{1,18})?$ ]] || die "MIN_ESCROW must be a decimal FLOP amount such as 0.5"
+  awk -v m="$m" 'BEGIN { exit !(m + 0 >= 0.01 && m + 0 <= 100) }' || die "MIN_ESCROW must be between 0.01 and 100 FLOP"
+  echo "$m"
+}
+offer_line() {   # this miner's newest standing offer as the mailbox lists it to agents
+  curl -fsS -m 20 "$(envget SESSION_OFFER_INDEXER_URL)/api/session-offers?miner=$(address)&model=$(envget MODEL_HASH)&limit=5" 2>/dev/null \
+    | jq -r '[.data[].offer] | sort_by(.expiry | tonumber) | last // empty
+             | "min escrow \((.minEscrow | tonumber) / 1e18) FLOP, up to \(.maxTurns) turns in \(.maxDuration) s, valid to block \(.expiry)"' 2>/dev/null
+}
+cmd_offer() {
+  sudo test -f "$T/miner.env" || die "run setup first"
+  local m; m=$(min_escrow)
+  envset SESSION_OFFER_MIN_ESCROW_FLOP "$m"
+  envset SESSION_OFFER_ON_DEMAND 1
+  echo "offer: agents pay at least $m FLOP per session; on-demand offers (POST /session/offer) on"
+  if compose ps --status running --services 2>/dev/null | grep -qx worker; then
+    step "worker (restart to apply)"; compose up -d worker
+    echo "  the new offer is published within about 5 minutes; check it with ./flop-testnet-miner.sh status (== offer)"
+  fi
+}
+
 cmd_retire() {
   local a; a=$(address)
   echo "This deregisters miner $a on Testnet. The sponsored stake unbonds back to the sponsor,"
@@ -646,7 +682,7 @@ cmd_retire() {
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): define functions only
 case "${1:-}" in
   version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
-  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup) ;;
+  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup|offer) ;;
   *) sed -n '2,40p' "$0"; exit 1 ;;
 esac
 # At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
@@ -663,4 +699,5 @@ case "$1" in
   retire)   cmd_retire ;;
   keepalive) cmd_keepalive ;;
   backup)   cmd_backup ;;
+  offer)    cmd_offer ;;
 esac
