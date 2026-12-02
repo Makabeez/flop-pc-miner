@@ -108,7 +108,7 @@ What it does, and why:
 - **Escrow recovery.** The CLI usually reclaims the escrow itself when a miner doesn't acknowledge in time; when it can't (the RPC answered 429), the channel is remembered and the next start (or the end of the session) sends the permissionless refund call: `expireForceOpen` once the miner missed its ack deadline, `timeout` once an acknowledged channel passed its max duration unsettled. `node flop-agent-spend.mjs --runs 0` does only that.
 - Never pays your own miner: list it in `~/.flop-testnet/exclude-miners` or `FLOP_EXCLUDE_MINERS=addr,addr` (the agent's own address is always excluded). Paying yourself is what Flop asks agents not to do.
 
-Log: `~/.flop-testnet/spend.log`. Miner records and channels to recover: `~/.flop-testnet/spend-state.json`. Keystore and password as for `flop-claim.mjs`.
+Log: `~/.flop-testnet/spend.log`, and the full CLI output of every run in `~/.flop-testnet/runs/`. Miner records and channels to recover: `~/.flop-testnet/spend-state.json`. Keystore and password as for `flop-claim.mjs`.
 
 Daily, after the claim (PM2):
 

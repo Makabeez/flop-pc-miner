@@ -347,9 +347,12 @@ for (let run = 1; run <= RUNS; run++) {
   const r = await runCli(bin, KEYSTORE, pw, ['session', 'run', '--via', 'force', '--miner', miner.address, '--model', miner.model,
     '--endpoint', miner.endpoint, '--prompt', 'Say hello in exactly one word.', '--max-flop', String(MAX_FLOP),
     '--max-tokens', '16', '--max-duration', String(MAX_DURATION), '--json'], RUN_TIMEOUT_MS);
+  // Full CLI output per run, for diagnosis (the console line is cut). The password is never on the command line.
+  const runLog = join(HOME, 'runs', `${new Date().toISOString().replace(/[:.]/g, '-')}-${miner.name}.log`);
+  try { mkdirSync(dirname(runLog), { recursive: true }); writeFileSync(runLog, `exit ${r.code}\n--- stdout ---\n${r.out}\n--- stderr ---\n${r.err}\n`); } catch {}
   const j = lastJson(r.out) || {};
   const channel = (typeof j.channel === 'string' && /^0x[0-9a-f]{64}$/i.test(j.channel)) ? j.channel : channelOf(r.out + r.err);
-  log(`  CLI exit ${r.code}: ${j.reply !== undefined ? `reply ${JSON.stringify(String(j.reply).slice(0, 40))}, ` : ''}${j.settle_tx ? `settle ${j.settle_tx}, ` : ''}${j.verified_turns !== undefined ? `verified turns ${j.verified_turns}, ` : ''}channel ${channel || '?'}${r.code ? `; ${(j.error?.message || j.message || r.err).toString().replace(/\s+/g, ' ').slice(0, 160)}` : ''}`);
+  log(`  CLI exit ${r.code} (full output: ${runLog}): ${j.reply !== undefined ? `reply ${JSON.stringify(String(j.reply).slice(0, 40))}, ` : ''}${j.settle_tx ? `settle ${j.settle_tx}, ` : ''}${j.verified_turns !== undefined ? `verified turns ${j.verified_turns}, ` : ''}channel ${channel || '?'}${r.code ? `; ${(j.error?.message || j.message || r.err).toString().replace(/\s+/g, ' ').slice(0, 160)}` : ''}`);
 
   // Nothing signed on chain (nonce unchanged): the CLI never got as far as opening a channel, usually because the
   // Testnet RPC was unreachable. Not the miner's fault and nothing to recover; stop and try again later.
