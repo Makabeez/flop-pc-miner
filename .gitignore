@@ -11,3 +11,7 @@ package-lock.json
 agent.json
 .pw
 *.keystore.json
+# wallet exports (Talisman, polkadot.js, SubWallet) and any other stray JSON: only these JSON files belong in the repo
+*.json
+!package.json
+!testnet/agent-miners.json
