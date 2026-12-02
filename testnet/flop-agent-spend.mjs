@@ -93,7 +93,7 @@ async function agentVouchers(pub) {
 const headBlock = async () => parseInt((await rpc('chain_getHeader')).number, 16);
 
 // ---- the pinned, patched CLI ----
-const PATCHES = [
+const OPTIMISTIC = [
   ['    let channelId;\n    let expectedEnclave;\n    let ackDeadline;\n',
    '    let channelId;\n    let expectedEnclave;\n    let ackDeadline;\n    // Patched (optimistic open)\n    let optimisticOpen = false;\n'],
   [`        catch (cause) {
@@ -141,7 +141,22 @@ const PATCHES = [
                 ackDeadline = channel.authoredOpenedAt + 600n;
 `],
 ];
-const MARKER = 'Patched (optimistic open)';
+// Second patch: the CLI reports a failed session as "UNCLASSIFIED" and drops the cause. Print the cause (an error
+// message, never key material) to stderr, which the spender keeps in ~/.flop-testnet/runs/.
+const DIAGNOSTICS = [
+  [`    catch (cause) {
+        originalFailure ??= cause;
+        if (persistenceFailed) {`, `    catch (cause) {
+        originalFailure ??= cause;
+        // Patched (session diagnostics)
+        try {
+            const why = (e) => String((e && e.message) || e).slice(0, 400);
+            console.error("[flop-agent-spend] session failed at stage " + stage + ": " + why(cause) + (cause && cause.cause ? " | cause: " + why(cause.cause) : ""));
+        }
+        catch { }
+        if (persistenceFailed) {`],
+];
+const PATCH_GROUPS = [['Patched (optimistic open)', OPTIMISTIC], ['Patched (session diagnostics)', DIAGNOSTICS]];
 
 function findFiles(dir, name, out = []) {
   for (const e of readdirSync(dir)) {
@@ -163,21 +178,27 @@ function ensureCli() {
   for (const f of files) {
     const pkg = JSON.parse(readFileSync(join(dirname(dirname(dirname(f))), 'package.json'), 'utf8'));
     if (pkg.name !== '@flop-labs/sdk' || pkg.version !== SDK_VERSION) die(`${f} belongs to ${pkg.name}@${pkg.version}, the patch is for @flop-labs/sdk@${SDK_VERSION}`);
-    let src = readFileSync(f, 'utf8');
-    if (src.includes(MARKER)) continue;
-    for (const [before, after] of PATCHES) {
-      if (src.split(before).length !== 2) die(`${f}: the code to patch was not found exactly once; not patching`);
-      src = src.replace(before, after);
+    const orig = readFileSync(f, 'utf8');
+    let src = orig;
+    const applied = [];
+    for (const [marker, edits] of PATCH_GROUPS) {
+      if (src.includes(marker)) continue;
+      for (const [before, after] of edits) {
+        if (src.split(before).length !== 2) die(`${f}: the code to patch (${marker}) was not found exactly once; not patching`);
+        src = src.replace(before, after);
+      }
+      applied.push(marker);
     }
+    if (!applied.length) continue;
     // Check the result as the package loads it (same folder, .js, so its package.json module type applies).
     const check = f.replace(/\.js$/, '.patch-check.js');
     writeFileSync(check, src);
     const parses = spawnSync(process.execPath, ['--check', check]).status === 0;
     rmSync(check, { force: true });
     if (!parses) die(`${f}: patched file does not parse; left unpatched`);
-    writeFileSync(f + '.orig', readFileSync(f));
+    if (!existsSync(f + '.orig')) writeFileSync(f + '.orig', orig);
     writeFileSync(f, src);
-    log(`patched ${f} (original kept as .orig)`);
+    log(`patched ${f}: ${applied.join(', ')} (original kept as .orig)`);
   }
   return bin;
 }
