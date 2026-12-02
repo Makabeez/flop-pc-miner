@@ -55,6 +55,7 @@ When the faucet is busy it answers `grant_pending` or times out. The script then
 | `low_balance` / faucet status not `open` | The faucet is out of funds; retry later |
 | `agent_spend_missing` | Only the first grant is free: each next one needs the previous 10 FLOP spent on inference (`rolloverRequiresSpend`). On 26 Nov there was no public way to get a Testnet gateway credential, so claims stop at 10 FLOP until spending opens |
 | `grant_pending` after the retries | The faucet queue is long (20,000+ pending on 25 Nov); the grant may still land |
+| `faucet_busy` (503) | The claim queue was full; the attempt didn't reach the faucet. The script resends it for about five minutes, then run it again later. |
 | `claim_signature_invalid` | The faucet rejected the signature; the claim format may have changed |
 | `faucet is not on FLOP Testnet` | The script refuses to claim against the wrong network |
 

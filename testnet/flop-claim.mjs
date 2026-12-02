@@ -111,7 +111,8 @@ if (DRY) {
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const ATTEMPTS = 6;
 
-// Under load the faucet times out or answers grant_pending ("retry the original request later"). Resending the
+// Under load the faucet times out, answers grant_pending ("retry the original request later") or faucet_busy (queue
+// full, "did not reach the faucet"). Resending the
 // same signed request (same nonce) is what it asks for, so the script does that for about five minutes.
 async function officialClaim() {
   let r, body;
@@ -126,7 +127,9 @@ async function officialClaim() {
       });
       const text = await r.text();
       try { body = JSON.parse(text); } catch { body = { raw: text.slice(0, 300) }; }
-      if (body.reason === 'grant_pending') wait = Math.min(Math.max(+body.retryAfterSeconds || 60, 10), 180);
+      // grant_pending: resend the same claim, as the faucet asks. faucet_busy: the claim queue was full and the
+      // attempt "did not reach the faucet", so resending it is equally safe.
+      if (body.reason === 'grant_pending' || body.reason === 'faucet_busy') wait = Math.min(Math.max(+body.retryAfterSeconds || 60, 10), 180);
     } catch (e) {
       if (attempt >= ATTEMPTS) { console.log(`not funded: faucet unreachable (${e.cause?.code || e.name}); the grant may still land, check the explorer`); return false; }
       wait = 30;
@@ -149,6 +152,7 @@ async function officialClaim() {
     low_balance: 'the faucet is out of funds; retry later',
     claim_signature_invalid: 'signature rejected; the claim format may have changed, check flop-labs/network',
     grant_pending: 'the faucet is still processing this claim; it may land, check the explorer or run again later',
+    faucet_busy: 'the claim queue was full and this attempt did not reach the faucet; run again later',
     agent_spend_missing: 'the next grant needs the previous one spent through the Testnet gateway first (rolloverRequiresSpend); no public way to spend yet',
   };
   const code = body.code || body.reason || body.error || '';
