@@ -6,7 +6,7 @@
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 30 Nov 2026:** script 0.2.9. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), every self-check PASS, worker 0.1.544. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
+> **Status, 4 Dec 2026:** script 0.2.10. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), settling paid sessions and free-API traffic since 3 Dec. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -94,7 +94,7 @@ After updating the script, restart the loop so it runs the new version: `wsl -d 
 | `./flop-testnet-miner.sh status` | FLOP Testnet - Status | registration, stake, calibration, sponsor, gateway catalog, tunnel, and Flop's own self-check |
 | `./flop-testnet-miner.sh logs` | (Start follows it) | worker log |
 | `./flop-testnet-miner.sh down` | FLOP Testnet - Stop | stop worker, backend and tunnel |
-| `./flop-testnet-miner.sh update` | | newest official images, decode policy re-check, GPU test, restart |
+| `./flop-testnet-miner.sh update` | | newest official images, decode policy re-check; a new backend is GPU-tested with the miner stopped and rolled back to the previous images if it does not fit; restart |
 | `./flop-testnet-miner.sh retire` | | deregister on chain; the sponsored stake goes back to the sponsor |
 | `./flop-testnet-miner.sh backup` | | encrypted backup of the miner's secrets |
 | `./flop-testnet-miner.sh offer` | | set the minimum an agent pays per session (`MIN_ESCROW`, default 0.5 FLOP) and answer on-demand offer requests |

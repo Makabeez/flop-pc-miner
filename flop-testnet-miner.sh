@@ -43,7 +43,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.9
+VERSION=0.2.10
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261126
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
@@ -619,8 +619,9 @@ cmd_status() {
 
 cmd_update() {
   sudo test -f "$T/miner.env" || die "run setup first"
-  local was=0 name old new backend_changed=0
+  local was=0 name old new backend_changed=0 old_cli old_worker old_backend
   compose ps --status running --services 2>/dev/null | grep -qx worker && was=1
+  old_cli=$(envget FLOP_CLI); old_worker=$(envget FLOP_WORKER_IMAGE); old_backend=$(envget FLOP_BACKEND_IMAGE)
   step "official :stable images"
   for name in cli:FLOP_CLI miner-worker:FLOP_WORKER_IMAGE miner-vllm-toploc:FLOP_BACKEND_IMAGE; do
     old=$(envget "${name#*:}"); new=$(pin_stable "${name%%:*}")
@@ -632,15 +633,25 @@ cmd_update() {
   step "decode policy"
   # Same model: decode-policy.sh keeps the current policy if the chain still allowlists it.
   pack timeout 180 ./decode-policy.sh "$T/miner.env" | sed 's/^/  /' || die "$POLICY_FAIL"
-  # Only a new backend can change whether the model fits the GPU.
-  if [ "$backend_changed" = 1 ]; then sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -delete; fi
-  if [ "$was" = 1 ]; then
-    [ "$backend_changed" = 1 ] && { step "GPU load test on the new backend"; compose stop worker >/dev/null; gpu_test || die "new backend failed the GPU test"; }
-    cmd_start
-  else
-    [ "$backend_changed" = 1 ] && { step "GPU load test on the new backend"; gpu_test || die "new backend failed the GPU test"; }
-    echo "updated; start with ./flop-testnet-miner.sh start (or let the autostart task do it)"
+  if [ "$backend_changed" = 1 ]; then
+    # Only a new backend can change whether the model fits the GPU. Keep the old pass aside for a rollback.
+    sudo install -d -m 700 "$T/.prev-gpu-ok"
+    sudo find "$T" -maxdepth 1 -name '.gpu-ok-*' -exec mv -t "$T/.prev-gpu-ok" {} +
+    step "GPU load test on the new backend"
+    # The running backend holds its share of the GPU: stop worker AND backend, or the test can never fit.
+    compose stop worker backend >/dev/null 2>&1 || true
+    if ! gpu_test; then
+      envset FLOP_CLI "$old_cli"; envset FLOP_WORKER_IMAGE "$old_worker"; envset FLOP_BACKEND_IMAGE "$old_backend"
+      sudo find "$T/.prev-gpu-ok" -maxdepth 1 -name '.gpu-ok-*' -exec mv -t "$T" {} +
+      sudo rmdir "$T/.prev-gpu-ok" 2>/dev/null || true
+      echo "  rolled back to backend $(img_label "$old_backend") and worker $(img_label "$old_worker")"
+      if [ "$was" = 1 ]; then step "restarting the miner on the previous images"; cmd_start; fi
+      die "the new backend did not fit on the GPU (see above), so the previous images stay in use. Free GPU memory and run ./flop-testnet-miner.sh update again"
+    fi
+    sudo rm -rf "$T/.prev-gpu-ok"
   fi
+  if [ "$was" = 1 ]; then cmd_start
+  else echo "updated; start with ./flop-testnet-miner.sh start (or let the autostart task do it)"; fi
 }
 
 # The minimum escrow agents must offer: MIN_ESCROW, else the saved value, else 0.5 FLOP. On 2 Dec 2026 the 100
