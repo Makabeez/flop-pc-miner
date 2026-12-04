@@ -43,11 +43,11 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.10
+VERSION=0.2.11
 T=/opt/flop-testnet
-PACK_NAME=flop-miner-pack-testnet-20261126
-PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261126/$PACK_NAME.tar.gz
-PACK_SHA256=2d9a2046286fe84ad75f33cb1a9586c8c1977efec7c50e3a9a31aa7167e41b8b
+PACK_NAME=flop-miner-pack-testnet-20261128
+PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261128/$PACK_NAME.tar.gz
+PACK_SHA256=c9e65333869be734290b843a5acf59392472e367da64516fbec5db9ae4120a68
 GENESIS=0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800
 RPC=wss://testnet.flop.network
 FAUCET=https://faucet.flop.network
@@ -200,6 +200,27 @@ EOF
 }
 
 # --- setup --------------------------------------------------------------------------------------------
+# Flop's miner pack (compose files, sponsor and decode-policy scripts). Unpacked over $T; miner.env and the keys
+# are not in it, so a newer pack keeps the account and settings.
+fetch_pack() {
+  step "official Testnet miner pack (SHA-256 checked)"
+  sudo install -d -o root -g root -m 700 "$T"
+  if ! sudo test -f "$T/.pack-$PACK_SHA256"; then
+    local tmp; tmp=$(mktemp -d)
+    curl -fsSL --proto '=https' -o "$tmp/pack.tar.gz" "$PACK_URL" || { rm -rf "$tmp"; die "cannot download $PACK_URL"; }
+    [ "$(sha256sum < "$tmp/pack.tar.gz" | cut -d' ' -f1)" = "$PACK_SHA256" ] \
+      || { rm -rf "$tmp"; die "pack SHA-256 mismatch: refusing to use it"; }
+    sudo tar -xzf "$tmp/pack.tar.gz" -C "$T" --strip-components=1 --no-same-owner
+    rm -rf "$tmp"
+    sudo find "$T" -maxdepth 1 -name '.pack-*' -delete
+    sudo touch "$T/.pack-$PACK_SHA256"
+    echo "  $PACK_NAME: SHA-256 matches, unpacked to $T"
+  else
+    echo "  $PACK_NAME already unpacked"
+  fi
+  write_wsl_override
+}
+
 cmd_setup() {
   local model host
   sudo apt-get install -y -qq jq curl openssl ca-certificates >/dev/null 2>&1 || true
@@ -228,21 +249,7 @@ cmd_setup() {
     die "this GPU is too small for $M_NAME"
   fi
 
-  step "official Testnet miner pack (SHA-256 checked)"
-  sudo install -d -o root -g root -m 700 "$T"
-  if ! sudo test -f "$T/.pack-$PACK_SHA256"; then
-    local tmp; tmp=$(mktemp -d)
-    curl -fsSL --proto '=https' -o "$tmp/pack.tar.gz" "$PACK_URL" || { rm -rf "$tmp"; die "cannot download $PACK_URL"; }
-    [ "$(sha256sum < "$tmp/pack.tar.gz" | cut -d' ' -f1)" = "$PACK_SHA256" ] \
-      || { rm -rf "$tmp"; die "pack SHA-256 mismatch: refusing to use it"; }
-    sudo tar -xzf "$tmp/pack.tar.gz" -C "$T" --strip-components=1 --no-same-owner
-    rm -rf "$tmp"
-    sudo touch "$T/.pack-$PACK_SHA256"
-    echo "  $PACK_NAME: SHA-256 matches, unpacked to $T"
-  else
-    echo "  $PACK_NAME already unpacked"
-  fi
-  write_wsl_override
+  fetch_pack
 
   step "images (official :stable, pinned by digest)"
   local cli_img worker_img backend_img v
@@ -622,6 +629,9 @@ cmd_update() {
   local was=0 name old new backend_changed=0 old_cli old_worker old_backend
   compose ps --status running --services 2>/dev/null | grep -qx worker && was=1
   old_cli=$(envget FLOP_CLI); old_worker=$(envget FLOP_WORKER_IMAGE); old_backend=$(envget FLOP_BACKEND_IMAGE)
+  # A worker release can need the newer pack (28 Nov: the GPU inventory gained pci.device_id, which worker
+  # 0.1.603 requires before it accepts its calibration).
+  fetch_pack
   step "official :stable images"
   for name in cli:FLOP_CLI miner-worker:FLOP_WORKER_IMAGE miner-vllm-toploc:FLOP_BACKEND_IMAGE; do
     old=$(envget "${name#*:}"); new=$(pin_stable "${name%%:*}")

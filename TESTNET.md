@@ -1,12 +1,12 @@
 # Mine FLOP Testnet on a home PC
 
-`flop-testnet-miner.sh` runs Flop's official Testnet miner pack (`flop-miner-pack-testnet-20261126`) in the same `flop-miner` WSL distro as the devnet miner, and adds what a home PC needs:
+`flop-testnet-miner.sh` runs Flop's official Testnet miner pack (`flop-miner-pack-testnet-20261128`) in the same `flop-miner` WSL distro as the devnet miner, and adds what a home PC needs:
 
 - **A model that fits your card.** The pack's default, Qwen3-8B, needs a 24 GB GPU. This script picks the largest model your card fits: **Qwen3-1.7B** on 16 GB cards, **Qwen3-4B** from about 18.8 GB, and Qwen3-8B on request. All three are Verified on Testnet with a decode policy the chain allowlists (checked 26 Nov 2026).
 - **A fixed public name** through a named Cloudflare tunnel on your own domain. Testnet doesn't accept quick tunnels, because the gateway loses a miner whose address changes on restart. Nothing on your network is opened.
 - **No wasted sponsorship.** The script loads the model on your GPU before asking for a sponsor, and asks only while the sponsor reports `open`. An automatically sponsored miner that doesn't calibrate within 12 hours loses its stake.
 
-> **Status, 4 Dec 2026:** script 0.2.10. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), settling paid sessions and free-API traffic since 3 Dec. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
+> **Status, 4 Dec 2026:** script 0.2.11. Runs end to end on the author's RTX 5080 (Qwen3-1.7B): sponsored, calibrated (cap 54,621 GFLOP/s), settling paid sessions and free-API traffic since 3 Dec. Flop's on-chain reward campaign went live at block #448,897 (30 Nov 2026, 06:51 UTC); work before it earns nothing. Test FLOP has no value.
 
 ## What you need
 
@@ -156,7 +156,7 @@ Pass them in front of `setup` (they're saved):
 | Self-check: `endpoint-ad … cannot reach the mailbox` and worker log `calibration check failed: WebSocket is not connected` | Connections from the miner's Docker network stall while the PC itself connects: WSL's packet size. 0.2.4 uses 1280 by default; run `./flop-testnet-miner.sh start` once to rebuild the network, then `status` shows "outbound from the miner network … reachable". |
 | Self-check `local-session`/`endpoint-ad` FAIL, worker log `No response received from RPC endpoint in 60s` and `cannot reach the mailbox`, while `status` shows "outbound from the miner network … FAILED: UND_ERR_CONNECT_TIMEOUT" | Docker's network stopped connecting out (usually after sleep or a network change). Autostart (0.2.6) restarts Docker by itself after 20 minutes. By hand: `wsl --shutdown` in PowerShell, then **FLOP Testnet - Start**. |
 | Worker log `computeChannel.MinerCapacityFullyReserved` (red `forceAck` lines on the explorer) | More agents opened channels at once than your capacity allows (each reserves a share of your calibrated cap). The agent gets its escrow back and the chain counts a failed ack against your miner; it clears as channels close. |
-| Worker log `[gpu] inventory not declared … got: NVIDIA GeForce RTX 5080, 16303` | Worker 0.1.544 expects a PCI device id that pack 20261126's GPU probe doesn't write. Display only; mining is unaffected. |
+| Worker log `calibration check failed: expected "name, memory.total, pci.device_id" lines … got: NVIDIA GeForce RTX 5080, 16303`, self-check `local-session not ready` | Worker 0.1.603 needs the PCI device id that pack 20261126's GPU probe does not write, and without it the miner never becomes ready. Script 0.2.11 uses pack 20261128, which writes it: get the new script, then `./flop-testnet-miner.sh update`. |
 | Public check doesn't answer 401 | `sudo journalctl -u flop-testnet-tunnel -n 30` and `./flop-testnet-miner.sh logs`. |
 
 ## Security
