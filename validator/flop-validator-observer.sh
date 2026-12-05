@@ -14,7 +14,7 @@
 #   bash flop-validator-observer.sh stop       remove the observer (before the real join)
 set -Eeuo pipefail
 
-VERSION=0.1.0
+VERSION=0.1.1
 # Pinned by sv on flop-labs/network#854 (bundle 0.5.0-testnet.4 node image, reports 1.1.0-4dd8afa11b2).
 IMAGE_REF="ghcr.io/flop-labs/flop-core/node-testnet:v0.1.577"
 IMAGE_DIGEST="sha256:b0cbb62887d9db5f2b0532ff1be593ed89c4b4acfa863a2d403ff7e013c8dd71"
@@ -90,7 +90,7 @@ cmd_check() {
   [ "$ram" -ge "$MIN_RAM_GIB" ] && ok "$ram GiB RAM${ecc:+, $ecc}" || warn "$ram GiB RAM (needs 32 GB+)"
   [ "$disk" -ge "$MIN_DISK_BYTES" ] && ok "$(df -h --output=size "$root" | tail -1 | tr -d ' ') on the data volume ($root)" \
     || warn "$(df -h --output=size "$root" | tail -1 | tr -d ' ') on the data volume ($root) (needs 1.8 TB+ usable)"
-  if ip -4 -o addr show scope global | grep -qw "$ip"; then ok "public IPv4 $ip is on this host (no NAT)"
+  if ip -4 -o addr show scope global | grep -w "$ip" >/dev/null; then ok "public IPv4 $ip is on this host (no NAT)"
   else warn "public IPv4 $ip is not on any interface: behind NAT? sv asks for a fixed public IPv4"; fi
   grep -qi hypervisor /proc/cpuinfo && warn "CPU reports a hypervisor: a shared VPS does not qualify" || ok "no hypervisor flag (bare metal)"
 }
@@ -120,7 +120,8 @@ cmd_install() {
     ok "Docker $(docker version --format '{{.Server.Version}}')"
   fi
   say "firewall"
-  local ssh; ssh=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}'); ssh=${ssh:-22}
+  # awk reads everything (an early exit would SIGPIPE sshd and trip pipefail); sshd -T may fail on socket-activated ssh.
+  local ssh; ssh=$( { sshd -T 2>/dev/null || true; } | awk '/^port /{p=$2} END{print p}'); ssh=${ssh:-22}
   ufw allow "$ssh/tcp" >/dev/null; ufw allow "$P2P_PORT/tcp" >/dev/null
   ufw default deny incoming >/dev/null; ufw default allow outgoing >/dev/null
   ufw --force enable >/dev/null
@@ -154,7 +155,7 @@ cmd_start() {
   local ip; ip=$(public_ip)
   say "observer node"
   docker pull -q "$IMAGE" >/dev/null || die "could not pull $IMAGE"
-  docker image inspect --format '{{join .RepoDigests " "}}' "$IMAGE" | grep -q "$IMAGE_DIGEST" \
+  docker image inspect --format '{{join .RepoDigests " "}}' "$IMAGE" | grep "$IMAGE_DIGEST" >/dev/null \
     || die "pulled image does not carry digest $IMAGE_DIGEST"
   ok "image $IMAGE_REF@${IMAGE_DIGEST:0:19}…"
   if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ]; then
@@ -227,7 +228,7 @@ cmd_evidence() {
   record_pair B
 
   ip=$(public_ip)
-  ss -tln | grep -q ":$P2P_PORT " && ok "listening on TCP $P2P_PORT" || warn "nothing listening on TCP $P2P_PORT"
+  ss -tln | grep ":$P2P_PORT " >/dev/null && ok "listening on TCP $P2P_PORT" || warn "nothing listening on TCP $P2P_PORT"
   local root; root=$(data_root); [ -d "$root" ] || root=/
   {
     printf 'EVID_TIME=%q\nIP=%q\nPEER=%q\nVER=%q\nDATA_ROOT=%q\n' "$(utc)" "$ip" "$P1" "$ver" "$root"
