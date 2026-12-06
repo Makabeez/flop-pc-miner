@@ -14,7 +14,7 @@
 #   bash flop-validator-observer.sh stop       remove the observer (before the real join)
 set -Eeuo pipefail
 
-VERSION=0.1.1
+VERSION=0.1.2
 # Pinned by sv on flop-labs/network#854 (bundle 0.5.0-testnet.4 node image, reports 1.1.0-4dd8afa11b2).
 IMAGE_REF="ghcr.io/flop-labs/flop-core/node-testnet:v0.1.577"
 IMAGE_DIGEST="sha256:b0cbb62887d9db5f2b0532ff1be593ed89c4b4acfa863a2d403ff7e013c8dd71"
@@ -178,8 +178,10 @@ wait_synced() {   # wait_synced <max-minutes>
     h=$(rpc system_health); [ -n "$h" ] || h='{}'
     peers=$(jq -r '.peers // 0' <<<"$h"); syncing=$(jq -r '.isSyncing // true' <<<"$h")
     lf=$(finalized_number rpc || echo 0); pf=$(finalized_number pub || echo 0)
-    if [ "$syncing" = false ] && [ "$peers" -gt 0 ] && [ "$pf" -gt 0 ] && [ "$lf" -ge $((pf - 30)) ]; then
-      ok "synced: $peers peers, finalized #$lf (public RPC #$pf)"; return 0
+    # isSyncing stays true on this AlephBFT-based node even when it is at the head, so "synced" means: peers, and
+    # the local finalized head within 30 blocks of the public RPC's.
+    if [ "$peers" -gt 0 ] && [ "$pf" -gt 0 ] && [ "$lf" -ge $((pf - 30)) ]; then
+      ok "synced: $peers peers, finalized #$lf (public RPC #$pf; node reports isSyncing=$syncing)"; return 0
     fi
     [ "$(date +%s)" -ge "$until" ] && die "not synced after $1 min (peers ${peers:-?}, syncing ${syncing:-?}, finalized #$lf vs public #$pf). Check: docker logs --tail 50 $NAME"
     if [ $(( $(date +%s) - last )) -ge 60 ]; then
