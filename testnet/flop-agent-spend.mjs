@@ -12,9 +12,10 @@
 // counts. Success is judged on chain (the Agent voucher must rise by the escrow), never by the CLI's message, which
 // often says SESSION_FAILED for a payment that settled.
 //
-// It uses its own copy of @flop-labs/cli 0.10.5 in ~/.flop-testnet/cli-0.10.5 and patches that copy's SDK
-// (direct-session.js, SDK 0.14.0) so a confirmation lost over the slow RPC no longer aborts the session after the
+// It uses its own copy of @flop-labs/cli 0.11.1 in ~/.flop-testnet/cli-0.11.1 and patches that copy's SDK
+// (direct-session.js, SDK 0.16.0) so a confirmation lost over the slow RPC no longer aborts the session after the
 // open has landed (method from gist.github.com/vibeman247/5366c384b79ff8a8f907ec137516b2d4). Nothing else is touched.
+// CLI 0.11.1 is the first that signs on runtime 1014049 (7 Dec 2026); 0.10.5 cannot sign on the current chain.
 //
 // Keystore: FLOP_KEYSTORE or ~/.flop-testnet/agent.json. Password: FLOP_KEY_PASSWORD, the file in
 // FLOP_KEY_PASSWORD_FILE, or ~/.flop-testnet/.pw. FLOP_EXCLUDE_MINERS=addr,addr refuses those miners (put your
@@ -35,8 +36,8 @@ const HOME = join(homedir(), '.flop-testnet');
 const RPC = (process.env.FLOP_RPC_URL || 'https://testnet.flop.network/').replace(/\/*$/, '/');
 const GENESIS = '0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800';
 const AGENT_VOUCHER = '0x9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
-const CLI_VERSION = '0.10.5';
-const SDK_VERSION = '0.14.0';
+const CLI_VERSION = '0.11.1';
+const SDK_VERSION = '0.16.0';
 const CLI_DIR = join(HOME, `cli-${CLI_VERSION}`);
 const STATE = join(HOME, 'spend-state.json');
 const LOG = join(HOME, 'spend.log');
