@@ -387,6 +387,10 @@ if (DRY) {
   process.exit(0);
 }
 
+// How sessions open. 'auto' (the CLI default) takes the miner's signed standing offer when one fits, so the channel
+// opens without waiting for the miner's ack, and falls back to a force-open otherwise. 'force' always force-opens:
+// on 8 Dec 2026 every force-open timed out because miners' ack daemons were rate-limited by the public RPC.
+const VIA = ['auto', 'offer', 'force'].includes(process.env.FLOP_SPEND_VIA) ? process.env.FLOP_SPEND_VIA : 'auto';
 const rank = (m) => { const r = state.miners[m.address] || {}; return [-(r.ok || 0) * 2 + (r.streak || 0) * 3, miners.indexOf(m)]; };
 let settled = 0, failsInRow = 0;
 for (let run = 1; run <= RUNS; run++) {
@@ -411,8 +415,8 @@ for (let run = 1; run <= RUNS; run++) {
   const vBefore = await agentVouchers(pub);
   const nonceBefore = (await accountInfo(pub)).nonce;
   const startBlock = await headBlock();
-  log(`run ${run}/${RUNS}: ${escrow} FLOP to ${miner.name} (${miner.model}) at block ${startBlock}`);
-  const r = await runCli(bin, KEYSTORE, pw, ['session', 'run', '--via', 'force', '--miner', miner.address, '--model', miner.model,
+  log(`run ${run}/${RUNS}: ${escrow} FLOP to ${miner.name} (${miner.model}) at block ${startBlock}, via ${VIA}`);
+  const r = await runCli(bin, KEYSTORE, pw, ['session', 'run', '--via', VIA, '--miner', miner.address, '--model', miner.model,
     '--endpoint', miner.endpoint, '--prompt', 'Say hello in exactly one word.', '--max-flop', String(escrow),
     '--max-tokens', '16', '--max-duration', String(MAX_DURATION), '--json'], RUN_TIMEOUT_MS);
   // Full CLI output per run, for diagnosis (the console line is cut). The password is never on the command line.
