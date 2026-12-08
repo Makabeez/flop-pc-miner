@@ -21,12 +21,14 @@ The author's host (Dec 2026) is a Hetzner server-auction machine, billed by the 
 Order it with the **Rescue system**, then install Ubuntu 24.04 on RAID 0 from the rescue shell:
 
 ```bash
-ls /root/images/ | grep -i noble          # the image name, e.g. Ubuntu-2404-noble-amd64-base.tar.gz
+ls /root/images/ | grep -i noble          # e.g. Ubuntu-2404-noble-amd64-base.tar.zst (the extension matters)
 installimage -a -n flop-validator -r yes -l 0 \
-  -d nvme0n1,nvme1n1 -p /boot:ext3:1024M,/:ext4:all \
-  -i /root/images/Ubuntu-2404-noble-amd64-base.tar.gz
+  -d nvme0n1,nvme1n1 -p /boot/efi:esp:256M,/boot:ext3:1024M,swap:swap:8G,/:ext4:all \
+  -i /root/images/Ubuntu-2404-noble-amd64-base.tar.zst
 reboot
 ```
+
+On UEFI machines `installimage` cancels without the `/boot/efi` ESP partition; `cat /root/debug.txt` shows why if it stops.
 
 After the reboot, `df -h /` must show about `3.5T` on `/dev/md…`. The root password stays the rescue password. If the server already runs an OS: Robot → server → **Rescue** → activate Linux 64-bit, then `reboot` it and log in with the new rescue password.
 
