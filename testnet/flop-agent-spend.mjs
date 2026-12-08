@@ -77,13 +77,20 @@ async function rpc(method, params = []) {
     try {
       const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id: 1, jsonrpc: '2.0', method, params }), signal: AbortSignal.timeout(120_000) });
-      if (r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 429 || r.status >= 500) {
+        const e = new Error(`HTTP ${r.status}`);
+        e.retryAfter = Number(r.headers.get('retry-after')) || 0;
+        e.limited = r.status === 429;
+        throw e;
+      }
       const j = await r.json();
       if (j.error) throw new Error(JSON.stringify(j.error));
       return j.result;
     } catch (e) {
-      if (attempt >= 4) throw new Error(`RPC ${method} failed: ${e.message}`);
-      await new Promise((res) => setTimeout(res, attempt * 5000));
+      // The public RPC rate-limits bursts (HTTP 429): back off longer than for other errors (~6 min in total).
+      if (attempt >= 7) throw new Error(`RPC ${method} failed: ${e.message}`);
+      const wait = e.limited ? Math.min(Math.max(e.retryAfter, attempt * 15), 90) : attempt * 5;
+      await new Promise((res) => setTimeout(res, wait * 1000));
     }
   }
 }
