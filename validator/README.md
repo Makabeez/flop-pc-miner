@@ -77,8 +77,18 @@ Then post the reply (also saved at `/opt/flop-validator/reply.md`) on your appli
 
 ## After Flop confirms the seat
 
-Follow the bundle's `JOIN.md` (`validator-public-testnet-0.5.0-testnet.4`, CLI `0.10.8`):
+What worked for the author's seat (#854, Dec 2026), following the bundle's `JOIN.md` (`validator-public-testnet-0.5.0-testnet.4`):
 
-1. Run `bash flop-validator-observer.sh stop` first: the join uses the same ports.
-2. Never run a self-funded `validators.register` before sponsorship, which locks the account out of the sponsored path.
-3. Once the join has synced, run `docker volume rm flop-testnet-data`.
+1. `bash flop-validator-observer.sh stop`: the join uses the same ports. Open TCP 7001 too (`ufw allow 7001/tcp`): the DA endpoint must answer from outside.
+2. Use **CLI 0.11.1 or newer**. Runtime 1014049 (7 Dec 2026) needs it, and 0.11.0 can stop after sponsorship without setting the session keys. Install it under its own prefix and run the join in the background:
+   ```bash
+   p="$HOME/.local/share/flop-cli/0.11.1"
+   npm install --prefix "$p" @flop-labs/cli@0.11.1
+   "$p/node_modules/.bin/flop" validator join --network testnet --bundle <extracted dir> \
+     --public-ip <IP> --application flop-labs/network#<issue> --background
+   ```
+   An older join already running: `systemctl --user disable --now <its unit>`, install 0.11.1, rerun the same command. It keeps the account, keys and receipts.
+3. Wait for `awaiting_funding` (`jq -r .phase .join-status.json`), then post the validator address, the new peer ID and the P2P multiaddress on your issue.
+4. **Never fund or register the account yourself**: a self-funded `validators.register` locks it out of the sponsored path. When Flop approves, run the bundled `sponsor-request.mjs` with `-e DRY_RUN=1` first, then once without it. If it is refused, don't retry; post the output.
+5. The join then sets the session keys, announces the DA endpoint and reaches `ready_for_promotion` within minutes. Post `jq '{phase, failedStep, errorClass}' .join-status.json`. Promotion into the active set follows in batches.
+6. Back up `account.json`, `.env`, `.join-request.json`, `.validator-join.json`, the volume's `node_key.dat` and `chains/flop_testnet/keystore` (encrypted, off the server). Then `docker volume rm flop-testnet-data`.
