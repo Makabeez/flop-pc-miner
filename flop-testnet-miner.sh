@@ -43,7 +43,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.11
+VERSION=0.2.12
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261128
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261128/$PACK_NAME.tar.gz
@@ -157,9 +157,16 @@ sponsor_state() {   # prints "<status> <spendable FLOP> <uncalibrated>/<max>"
 }
 # Refuse to sign anything unless the RPC serves FLOP Testnet's block zero.
 check_genesis() {
-  local g; g=$(curl -fsS --proto '=https' -m 20 -H 'Content-Type: application/json' \
-    -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "${RPC/wss:/https:}" | jq -r '.result // empty' 2>/dev/null || true)
-  [ "$g" = "$GENESIS" ] || die "$RPC serves genesis ${g:-?}, not FLOP Testnet's $GENESIS"
+  # The public RPC rate-limits bursts (HTTP 429): retry a few times before calling it a wrong network.
+  local g="" i
+  for i in 1 2 3 4 5 6; do
+    g=$(curl -fsS --proto '=https' -m 20 -H 'Content-Type: application/json' \
+      -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "${RPC/wss:/https:}" | jq -r '.result // empty' 2>/dev/null || true)
+    [ -n "$g" ] && break
+    [ "$i" -lt 6 ] && { echo "  the RPC did not answer (busy or rate-limited), retrying in 20 s ($i/5)"; sleep 20; }
+  done
+  [ -n "$g" ] || die "$RPC did not answer after 6 tries (busy or rate-limited); nothing was changed, try again later"
+  [ "$g" = "$GENESIS" ] || die "$RPC serves genesis $g, not FLOP Testnet's $GENESIS"
 }
 public_code() { curl -s -o /dev/null -m 20 -w '%{http_code}' "https://$(envget SESSION_PUBLIC_HOST)/session/info" || true; }
 img_label() { sudo docker image inspect --format "{{index .Config.Labels \"org.opencontainers.image.version\"}}" "$1" 2>/dev/null || true; }
@@ -539,7 +546,7 @@ running() {   # up, and on the intended packet size (otherwise keepalive's start
 # change, Docker's network can stop connecting out while the PC still can, and the miner then silently misses
 # every channel. Two failed checks in a row (the PC itself still reaching the mailbox) restart Docker and the miner.
 cmd_keepalive() {
-  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe
+  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe wl wsfix=0
   sudo test -f "$T/miner.env" || die "run setup first"
   mb=$(envget GHOST_MAILBOX_URL)
   klog() { echo "$(date -u +%FT%TZ) $*" | sudo tee -a "$log" >/dev/null; }
@@ -561,6 +568,20 @@ cmd_keepalive() {
           [[ "$probe" == reachable* ]] && heals=0
         fi
       else netfail=0; heals=0
+        # Worker 0.1.603's force-ack daemon can lose its chain WebSocket (public RPC overload, HTTP 429) and not
+        # reconnect, so sessions agents force-open are never acked and expire (8 Dec 2026: 44 expired). When it
+        # logs that, restart the worker alone (not the backend): only when no session turn ran in the last 3 min,
+        # and at most once an hour.
+        if [ $(( $(date +%s) - wsfix )) -ge 3600 ]; then
+          wl=$(compose logs --no-log-prefix --since 10m worker 2>&1 || true)
+          if [[ "$wl" == *"force-ack daemon: Error: WebSocket is not connected"* ]] \
+             && [[ "$(compose logs --no-log-prefix --since 3m worker 2>&1 || true)" != *"[session] turn"* ]]; then
+            wsfix=$(date +%s); rc=0
+            klog "the worker's force-ack daemon lost its chain connection: restarting the worker"
+            compose restart worker > >(sudo tee -a "$log" >/dev/null) 2>&1 || rc=$?
+            st="running (restarted the worker at $(date +%H:%M), exit $rc: its force-ack daemon had lost the chain)"
+          fi
+        fi
       fi
     elif [ "$(sudo cat "$T/.sponsor-retry-after" 2>/dev/null || echo 0)" -gt "$(date +%s)" ]; then
       st="waiting: the sponsor asked to retry after $(date -d "@$(sudo cat "$T/.sponsor-retry-after")" +%H:%M)"
