@@ -309,10 +309,10 @@ const minersFile = process.env.FLOP_AGENT_MINERS || join(HERE, 'agent-miners.jso
 let miners;
 try { miners = JSON.parse(readFileSync(minersFile, 'utf8')).miners; } catch { die(`cannot read the miner list ${minersFile}`); }
 for (const m of miners) {
-  if (!/^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') || !/^https:\/\/[a-z0-9.-]+$/i.test(m.endpoint || '') || !/^[a-z0-9./_-]+$/i.test(m.model || ''))
+  if (!/^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') || !/^https:\/\/[a-z0-9.-]+(:\d{2,5})?$/i.test(m.endpoint || '') || !/^[a-z0-9./_-]+$/i.test(m.model || ''))
     die(`bad entry in ${minersFile}: ${JSON.stringify(m)}`);
 }
-const validMiner = (m) => /^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') && /^https:\/\/[a-z0-9.-]+$/i.test(m.endpoint || '') && /^[a-z0-9./_-]+$/i.test(m.model || '');
+const validMiner = (m) => /^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') && /^https:\/\/[a-z0-9.-]+(:\d{2,5})?$/i.test(m.endpoint || '') && /^[a-z0-9./_-]+$/i.test(m.model || '');
 const CATALOG = flag('--no-catalog') ? '' : (process.env.FLOP_SPEND_CATALOG ?? 'https://flop-catalog.firstset.xyz/v1/snapshot.json');
 const CATALOG_MAX = Number(process.env.FLOP_SPEND_CATALOG_MAX || 15);
 async function catalogMiners() {
@@ -320,10 +320,10 @@ async function catalogMiners() {
   const snap = await (await fetch(CATALOG, { signal: AbortSignal.timeout(30_000) })).json();
   const out = [];
   for (const c of snap?.miners || []) {
-    const ep = (c.endpoints || []).find((e) => e?.status === 'ok' && /^https:\/\/[a-z0-9.-]+$/i.test(e.origin || ''));
+    const ep = (c.endpoints || []).find((e) => e?.status === 'ok' && /^https:\/\/[a-z0-9.-]+(:\d{2,5})?$/i.test(e.origin || ''));
     const r = c.reliability || {}, settledN = Number(r.settled || 0), expired = Number(r.forceOpenExpired || 0);
     let min; try { min = Number(BigInt(c.minEscrow || '0')) / 1e18; } catch { continue; }
-    const m = { name: ep ? new URL(ep.origin).hostname : '', model: c.model, address: c.account, endpoint: ep?.origin, fail: settledN + expired ? expired / (settledN + expired) : 1, settledN, min };
+    const m = { name: ep ? new URL(ep.origin).host : '', model: c.model, address: c.account, endpoint: ep?.origin, fail: settledN + expired ? expired / (settledN + expired) : 1, settledN, min };
     if (c.status !== 'ok' || c.active !== true || !ep || !validMiner(m)) continue;
     if (Number(c.uptime?.ready24h || 0) < 0.8 || settledN < 50 || m.fail > 0.15 || min > MAX_FLOP) continue;
     out.push(m);
