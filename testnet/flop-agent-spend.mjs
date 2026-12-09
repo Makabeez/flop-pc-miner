@@ -121,6 +121,29 @@ async function minEscrowOf(m) {
     return Number(BigInt(o.minEscrow)) / 1e18;
   } catch { return null; }
 }
+// On-chain health of a listed miner, from its newest standing offer in the mailbox (onChainFacts): skip miners that
+// are blacklisted or inactive, publish no offer, have not been paid by anyone for HEALTH_PAID_H hours, or fail more
+// than HEALTH_MAX_FAIL of their acks. On 8-9 Dec 2026 the four miners then listed answered 401 but acked nothing.
+const HEALTH_PAID_H = Number(process.env.FLOP_SPEND_PAID_HOURS || 24);
+const HEALTH_MAX_FAIL = Number(process.env.FLOP_SPEND_MAX_FAIL || 0.25);
+async function healthOf(m) {
+  try {
+    const r = await fetch(`${OFFERS}/api/session-offers?miner=${m.address}&limit=10`, { signal: AbortSignal.timeout(20_000) });
+    const rows = ((await r.json())?.data || []).filter((x) => x?.offer?.miner === m.address);
+    if (!rows.length) return { ok: false, why: 'no standing offer in the mailbox', fail: 1 };
+    const f = rows.sort((a, b) => Number(b.offer.expiry) - Number(a.offer.expiry))[0].onChainFacts || {};
+    const rel = f.reliability || {};
+    const settledN = Number(rel.settledCount || 0), failed = Number(rel.lastFailedAcks || 0);
+    const fail = settledN + failed ? failed / (settledN + failed) : 1;
+    const paidH = f.recentPaidSettlementAt ? (Date.now() - Number(f.recentPaidSettlementAt)) / 3600_000 : Infinity;
+    const facts = `settled ${settledN}, failed acks ${failed} (${(fail * 100).toFixed(0)}%), last paid ${Number.isFinite(paidH) ? paidH.toFixed(1) + ' h ago' : 'never'}`;
+    if (f.blacklisted) return { ok: false, why: `blacklisted on chain; ${facts}`, fail };
+    if (f.active === false) return { ok: false, why: `inactive on chain; ${facts}`, fail };
+    if (paidH > HEALTH_PAID_H) return { ok: false, why: `no paid settlement in ${HEALTH_PAID_H} h; ${facts}`, fail };
+    if (fail > HEALTH_MAX_FAIL) return { ok: false, why: `too many failed acks; ${facts}`, fail };
+    return { ok: true, why: facts, fail };
+  } catch (e) { return { ok: null, why: `mailbox unreachable (${e.message})`, fail: 0.5 }; }
+}
 const headBlock = async () => parseInt((await rpc('chain_getHeader')).number, 16);
 async function feeMultiplier() {
   const v = await rpc('state_getStorage', [u8aToHex(u8aConcat(t128('TransactionPayment'), t128('NextFeeMultiplier')))]);
@@ -381,6 +404,17 @@ async function recoverPending() {
 }
 await recoverPending();
 
+// Health first: only miners the chain shows as actually serving and getting paid (all of them if none passes,
+// or if the mailbox can't be read, so the filter never stops the agent on its own).
+const health = new Map();
+for (const m of miners) {
+  const h = await healthOf(m); health.set(m.address, h);
+  log(`health ${m.name}: ${h.ok === true ? 'ok' : h.ok === false ? 'SKIP' : 'unknown'}, ${h.why}`);
+}
+const healthy = ONLY ? miners : miners.filter((m) => health.get(m.address).ok !== false);
+if (!healthy.length) log('health: no listed miner passes; trying the whole list');
+const pool = healthy.length ? healthy : miners;
+
 if (DRY) {
   for (const m of miners) log(`miner ${m.name} (${m.model}) ${m.endpoint}: ${(await alive(m.endpoint)) ? 'up (401)' : 'DOWN'}; asks at least ${(await minEscrowOf(m)) ?? '?'} FLOP; record ${JSON.stringify(state.miners[m.address] || {})}`);
   log(`dry run: CLI ${CLI_VERSION} patched and ready at ${bin}; nothing spent`);
@@ -391,7 +425,7 @@ if (DRY) {
 // opens without waiting for the miner's ack, and falls back to a force-open otherwise. 'force' always force-opens:
 // on 8 Dec 2026 every force-open timed out because miners' ack daemons were rate-limited by the public RPC.
 const VIA = ['auto', 'offer', 'force'].includes(process.env.FLOP_SPEND_VIA) ? process.env.FLOP_SPEND_VIA : 'auto';
-const rank = (m) => { const r = state.miners[m.address] || {}; return [-(r.ok || 0) * 2 + (r.streak || 0) * 3, miners.indexOf(m)]; };
+const rank = (m) => { const r = state.miners[m.address] || {}; return [-(r.ok || 0) * 2 + (r.streak || 0) * 3, health.get(m.address)?.fail ?? 0.5, miners.indexOf(m)]; };
 let settled = 0, failsInRow = 0;
 for (let run = 1; run <= RUNS; run++) {
   const bal = await freeBalance(pub);
@@ -400,8 +434,8 @@ for (let run = 1; run <= RUNS; run++) {
   const fm = await feeMultiplier();
   if (fm > MAX_FEE_MULT) { log(`stop: chain fee multiplier ${fm.toFixed(2)}x is above ${MAX_FEE_MULT}x; miners pause direct sessions while fees spike, so nothing was opened. Try again later`); break; }
   const now = Date.now();
-  const order = [...miners].filter((m) => { const r = state.miners[m.address] || {}; return ONLY || !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
-    .sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1]; });
+  const order = [...pool].filter((m) => { const r = state.miners[m.address] || {}; return ONLY || !((r.streak || 0) >= 2 && now - (r.lastFail || 0) < 6 * 3600_000); })
+    .sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
   let miner = null, escrow = MAX_FLOP;
   for (const m of order) {
     const min = await minEscrowOf(m);
