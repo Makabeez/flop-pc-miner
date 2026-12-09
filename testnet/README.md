@@ -119,6 +119,12 @@ pm2 start "$PWD/flop-agent-spend.mjs" --name flop-testnet-spend --cwd "$PWD" --c
 pm2 save
 ```
 
+Your own RPC node ([`rpc-node/flop-rpc-node.sh`](../rpc-node/flop-rpc-node.sh)) avoids the public RPC's 429s and dropped connections. Point the spender at it through PM2's environment:
+
+```bash
+FLOP_RPC_URL=https://your-rpc-hostname/ pm2 restart flop-testnet-spend --update-env && pm2 save
+```
+
 The miner list is a snapshot (1 Dec 2026). Miners come and go: edit `agent-miners.json`, or check [flop-labs/network#1884](https://github.com/flop-labs/network/issues/1884) for miners that have settled for others.
 
 ## How it works

@@ -33,6 +33,8 @@
 #   ./flop-testnet-miner.sh backup    encrypted copy of the miner's secrets (passphrase), to keep off this PC
 #   ./flop-testnet-miner.sh offer     set the minimum an agent pays per session (MIN_ESCROW, default 0.5 FLOP) and
 #                                     answer on-demand offer requests; restarts the worker if it runs
+#   ./flop-testnet-miner.sh rpc [wss://… | default]  use your own RPC node (rpc-node/flop-rpc-node.sh) instead
+#                                     of Flop's public one, or go back to it; no argument shows the current one
 #   ./flop-testnet-miner.sh version
 #
 # Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
@@ -43,13 +45,17 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.12
+VERSION=0.2.13
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261128
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261128/$PACK_NAME.tar.gz
 PACK_SHA256=c9e65333869be734290b843a5acf59392472e367da64516fbec5db9ae4120a68
 GENESIS=0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800
-RPC=wss://testnet.flop.network
+RPC_PUBLIC=wss://testnet.flop.network
+# Your own RPC node (wss://, e.g. rpc-node/flop-rpc-node.sh) replaces the public one once `rpc <url>` saved it in
+# $T/rpc.url. The keepalive falls back to the public RPC when it stops answering, and back when it answers again.
+rpc_configured() { local u=""; [ -r "$T/rpc.url" ] && u=$(head -n 1 "$T/rpc.url"); if [[ "$u" == wss://* ]]; then echo "$u"; else echo "$RPC_PUBLIC"; fi; }
+RPC=$(rpc_configured)
 FAUCET=https://faucet.flop.network
 GATEWAY=https://gateway.testnet.flop.network
 EXPLORER=https://testnet.flopscan.io
@@ -155,14 +161,22 @@ sponsor_state() {   # prints "<status> <spendable FLOP> <uncalibrated>/<max>"
     | jq -r '.sponsor.miner | "\(.status) \(.spendableFlop) \(.automatic.uncalibrated // "?")/\(.automatic.max // "?")"' 2>/dev/null \
     || echo "unreachable - -"
 }
+rpc_genesis() {   # block zero as served by RPC $1 (wss://…, asked over https), empty if it does not answer
+  curl -fsS --proto '=https' -m 20 -H 'Content-Type: application/json' \
+    -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "${1/wss:/https:}" 2>/dev/null \
+    | jq -r '.result // empty' 2>/dev/null || true
+}
 # Refuse to sign anything unless the RPC serves FLOP Testnet's block zero.
 check_genesis() {
   # The public RPC rate-limits bursts (HTTP 429): retry a few times before calling it a wrong network.
   local g="" i
   for i in 1 2 3 4 5 6; do
-    g=$(curl -fsS --proto '=https' -m 20 -H 'Content-Type: application/json' \
-      -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "${RPC/wss:/https:}" | jq -r '.result // empty' 2>/dev/null || true)
+    g=$(rpc_genesis "$RPC")
     [ -n "$g" ] && break
+    if [ "$RPC" != "$RPC_PUBLIC" ] && [ "$i" -ge 3 ]; then
+      echo "  your RPC $RPC does not answer: using the public RPC for now (the keepalive switches back when it answers)"
+      RPC=$RPC_PUBLIC; sudo test -f "$T/miner.env" && envset FLOP_RPC "$RPC"; continue
+    fi
     [ "$i" -lt 6 ] && { echo "  the RPC did not answer (busy or rate-limited), retrying in 20 s ($i/5)"; sleep 20; }
   done
   [ -n "$g" ] || die "$RPC did not answer after 6 tries (busy or rate-limited); nothing was changed, try again later"
@@ -546,7 +560,7 @@ running() {   # up, and on the intended packet size (otherwise keepalive's start
 # change, Docker's network can stop connecting out while the PC still can, and the miner then silently misses
 # every channel. Two failed checks in a row (the PC itself still reaching the mailbox) restart Docker and the miner.
 cmd_keepalive() {
-  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe wl wsfix=0
+  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe wl wsfix=0 ownfail=0 want cur
   sudo test -f "$T/miner.env" || die "run setup first"
   mb=$(envget GHOST_MAILBOX_URL)
   klog() { echo "$(date -u +%FT%TZ) $*" | sudo tee -a "$log" >/dev/null; }
@@ -568,6 +582,23 @@ cmd_keepalive() {
           [[ "$probe" == reachable* ]] && heals=0
         fi
       else netfail=0; heals=0
+        # Own RPC ($T/rpc.url, re-read every round): after 30 min without an answer the worker moves to the public
+        # RPC; it moves back as soon as the own node answers again.
+        want=$(rpc_configured); cur=$(envget FLOP_RPC)
+        if [ "$want" != "$RPC_PUBLIC" ]; then
+          if [ "$(rpc_genesis "$want")" = "$GENESIS" ]; then
+            ownfail=0
+            if [ "$cur" != "$want" ]; then
+              klog "your RPC $want answers again: moving the worker back to it"
+              worker_rpc "$want" > >(sudo tee -a "$log" >/dev/null) 2>&1 || true; st="running (back on $want)"
+            fi
+          elif [ $((++ownfail)) -ge 3 ] && [ "$cur" != "$RPC_PUBLIC" ]; then
+            klog "your RPC $want has not answered for 30 min: moving the worker to the public RPC"
+            worker_rpc "$RPC_PUBLIC" > >(sudo tee -a "$log" >/dev/null) 2>&1 || true; st="running on the public RPC (yours is down)"
+          fi
+        elif [[ "$cur" == wss://* ]] && [ "$cur" != "$RPC_PUBLIC" ]; then   # `rpc default` was run meanwhile
+          worker_rpc "$RPC_PUBLIC" > >(sudo tee -a "$log" >/dev/null) 2>&1 || true
+        fi
         # Worker 0.1.603's force-ack daemon can lose its chain WebSocket (public RPC overload, HTTP 429) and not
         # reconnect, so sessions agents force-open are never acked and expire (8 Dec 2026: 44 expired). When it
         # logs that, restart the worker alone (not the backend): only when no session turn ran in the last 3 min,
@@ -639,6 +670,7 @@ cmd_status() {
   else echo "  $(sudo tail -n 1 "$T/keepalive.log" 2>/dev/null || echo 'no keepalive log yet (task not installed or not started)')"; fi
   step "versions"
   echo "  worker $(img_label "$(envget FLOP_WORKER_IMAGE)"), backend $(img_label "$(envget FLOP_BACKEND_IMAGE)"), cli $(img_label "$(envget FLOP_CLI)"), pack $PACK_NAME, script $VERSION"
+  echo "  RPC: worker on $(envget FLOP_RPC)$( [ "$(rpc_configured)" != "$RPC_PUBLIC" ] && echo ", yours: $(rpc_configured)")"
   if compose ps --status running --services 2>/dev/null | grep -qx worker; then
     step "Flop's self-check (first FAIL is why the gateway does not list the miner)"
     pack ./self-check.sh --no-tls 2>&1 | sed 's/^/  /' || true
@@ -699,6 +731,28 @@ offer_line() {   # this miner's newest standing offer as the mailbox lists it to
     | jq -r '[.data[].offer] | sort_by(.expiry | tonumber) | last // empty
              | "min escrow \((.minEscrow | tonumber) / 1e18) FLOP, up to \(.maxTurns) turns in \(.maxDuration) s, valid to block \(.expiry)"' 2>/dev/null
 }
+# Point the worker at an RPC: your own node (wss://…) or `default` (Flop's public one). Restarts the worker only.
+worker_rpc() {
+  envset FLOP_RPC "$1"
+  if running; then compose up -d --no-deps --force-recreate worker; fi
+}
+cmd_rpc() {
+  local u=${1:-}
+  sudo test -f "$T/miner.env" || die "run setup first"
+  case "$u" in
+    "")
+      echo "configured: $(rpc_configured)$( [ "$(rpc_configured)" = "$RPC_PUBLIC" ] && echo ' (public)')"
+      echo "worker uses: $(envget FLOP_RPC)"; return ;;
+    default|public)
+      sudo rm -f "$T/rpc.url"; RPC=$RPC_PUBLIC ;;
+    wss://*)
+      [ "$(rpc_genesis "$u")" = "$GENESIS" ] || die "$u does not answer with FLOP Testnet's genesis (asked ${u/wss:/https:}); nothing changed"
+      echo "$u" | sudo tee "$T/rpc.url" >/dev/null; sudo chmod 644 "$T/rpc.url"; RPC=$u ;;
+    *) die "usage: $0 rpc [wss://your-node | default]" ;;
+  esac
+  worker_rpc "$RPC"
+  echo "  the worker now uses $RPC"
+}
 cmd_offer() {
   sudo test -f "$T/miner.env" || die "run setup first"
   local m; m=$(min_escrow)
@@ -724,7 +778,7 @@ cmd_retire() {
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): define functions only
 case "${1:-}" in
   version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
-  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup|offer) ;;
+  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup|offer|rpc) ;;
   *) sed -n '2,40p' "$0"; exit 1 ;;
 esac
 # At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
@@ -742,4 +796,5 @@ case "$1" in
   keepalive) cmd_keepalive ;;
   backup)   cmd_backup ;;
   offer)    cmd_offer ;;
+  rpc)      cmd_rpc "${2:-}" ;;
 esac

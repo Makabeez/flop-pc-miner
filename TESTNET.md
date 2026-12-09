@@ -143,6 +143,18 @@ Pass them in front of `setup` (they're saved):
 - `MIN_ESCROW=0.5`: the minimum escrow in FLOP your offer asks of an agent, i.e. what a session pays you at least (`offer` changes it later).
 - `MINER_ALLOWLISTED=1`: set once Flop has approved this account for the sponsor allowlist (an access issue on flop-labs/network). The sponsor then takes it even while its automatic lane is full (`automatic_full`).
 
+## Your own RPC (optional)
+
+Flop's public RPC (`wss://testnet.flop.network`) drops WebSockets and rate-limits under load. When it does, the worker's force-ack daemon can't acknowledge the sessions agents open, and they expire unpaid (the author's miner, 8 to 9 Dec 2026: 142 disconnects in 12 h, 65 expired sessions in one night). If you have a Linux server, run your own node with [`rpc-node/flop-rpc-node.sh`](rpc-node/flop-rpc-node.sh) (keyless, RPC published over HTTPS/WSS through a Cloudflare tunnel), then:
+
+```bash
+./flop-testnet-miner.sh rpc wss://your-rpc-hostname   # checks it serves FLOP Testnet, then restarts the worker on it
+./flop-testnet-miner.sh rpc                           # shows which RPC the worker uses
+./flop-testnet-miner.sh rpc default                   # back to Flop's public RPC
+```
+
+The keepalive moves the worker to the public RPC if yours stops answering for 30 minutes, and back as soon as it answers again.
+
 ## Troubleshooting
 
 | Problem | Fix |
