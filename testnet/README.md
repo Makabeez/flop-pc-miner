@@ -125,7 +125,9 @@ Your own RPC node ([`rpc-node/flop-rpc-node.sh`](../rpc-node/flop-rpc-node.sh)) 
 FLOP_RPC_URL=https://your-rpc-hostname/ pm2 restart flop-testnet-spend --update-env && pm2 save
 ```
 
-The miner list is a snapshot (1 Dec 2026). Miners come and go: edit `agent-miners.json`, or check [flop-labs/network#1884](https://github.com/flop-labs/network/issues/1884) for miners that have settled for others.
+The miner list is a snapshot (9 Dec 2026): miners whose operators posted their endpoint for public direct sessions on [flop-labs/network#1884](https://github.com/flop-labs/network/issues/1884), checked against their on-chain record (recent paid settlements, few failed acks). Miners come and go: edit `agent-miners.json`. Community directories such as TrackingPort and FLOPMesh list more.
+
+Vouchers: since 9 Dec 2026 Flop counts an Agent voucher as min(escrow, processed G_n × a fixed price), so a large escrow no longer earns more by itself. The faucet's refill needs 0.5 FLOP of *miner-paid* spend, i.e. 85% of the escrow, so a single run needs at least ~0.59 FLOP; the default 0.8 covers it.
 
 ## How it works
 

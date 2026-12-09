@@ -1,9 +1,10 @@
 {
-  "_note": "Independent miners the spender pays, best first. From flop-labs/network#1884 and vibeman247's guide; each one answered 401 at /session/info and had paid settlements on chain on 1 Dec 2026. Never list your own miner here.",
+  "_note": "Independent miners the spender pays, best first. Each operator posted the endpoint for public direct sessions on flop-labs/network#1884; on 9 Dec 2026 each answered 401 at /session/info and had recent paid settlements and few failed acks on chain (mailbox onChainFacts). Never list your own miner here.",
   "miners": [
-    { "name": "ada-02", "model": "qwen/qwen3-14b", "address": "5GeVBuys6RPFED34XjiF2brn4aE6Rphnxu6PVm5N25zysdWh", "endpoint": "https://ada-02.trenddddd.com" },
-    { "name": "no202", "model": "qwen/qwen3-8b", "address": "5CD2biTNt2kaPhmg3YSf3rgq4b8Ma9P7RUBrHTafMzKi2NWq", "endpoint": "https://no202.flopnode202.shop" },
-    { "name": "q4b-01", "model": "qwen/qwen3-4b", "address": "5GRRXhGwJHSU73uFDPHSiQHnZFk4yj7qG4a72NYScy5nLr1s", "endpoint": "https://q4b-01.trenddddd.com" },
-    { "name": "div-02", "model": "qwen/qwen3-14b", "address": "5CURWY8CRR5EB7pfkGX7DcLgECKTVhaa9X7KP1fBtwL8Vn14", "endpoint": "https://div-02.trenddddd.com" }
+    { "name": "degenerd-m6", "model": "qwen/qwen3-4b", "address": "5GeJutPfvfBhuw5mk8bRMmpKU4LQuxMFpWjSmqBsr1nqXDw2", "endpoint": "https://m6.degenerd.duckdns.org" },
+    { "name": "degenerd-m7", "model": "qwen/qwen3-4b", "address": "5FjF2JMoU8Z5Twc2nRKyMTV3QTV6R61Zh9MWhT3xGsmqytk8", "endpoint": "https://m7.degenerd.duckdns.org" },
+    { "name": "miner21", "model": "qwen/qwen3-4b", "address": "5EJDfAMPNhnZdcZ1Y9tZ4fP7EZuQirVg5DE34nEz2BKQB8Q2", "endpoint": "https://miner21.45-77-106-224.sslip.io" },
+    { "name": "miner26", "model": "qwen/qwen3-14b", "address": "5EhjSzVRxKhhLtp8Txa24DhmPpFajNDsdQVW7LNoKn7iRAM8", "endpoint": "https://miner26.144-202-13-38.sslip.io" },
+    { "name": "silk-2", "model": "qwen/qwen3-4b", "address": "5EnKaXL9cL7HnYbxYbqohd6C5QEpcJBaVNkejzkHa44BwZ59", "endpoint": "https://flop-miner2.silknodes.io" }
   ]
 }
