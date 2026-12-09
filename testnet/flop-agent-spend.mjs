@@ -21,6 +21,10 @@
 // FLOP_KEY_PASSWORD_FILE, or ~/.flop-testnet/.pw. FLOP_EXCLUDE_MINERS=addr,addr refuses those miners (put your
 // own miner there, or one per line in ~/.flop-testnet/exclude-miners: paying yourself is what Flop asks agents
 // not to do). FLOP_AGENT_MINERS=file overrides the list.
+// Discovery: besides agent-miners.json it adds the best FLOP_SPEND_CATALOG_MAX (15) miners from a public miner
+// catalog (FLOP_SPEND_CATALOG, default flop-catalog.firstset.xyz/v1/snapshot.json): live HTTPS endpoint, ready
+// >=80% of the last 24 h, >=50 settlements, <=15% of force-opens expired, minimum escrow <= --max-flop. The
+// on-chain health check below vets them like the listed ones. --no-catalog (or FLOP_SPEND_CATALOG=) turns it off.
 // Exit codes: 0 at least one payment settled (or dry run ok), 1 setup error, 2 nothing settled.
 // Never prints or writes the password, the secret key or a seed phrase.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync, readdirSync, statSync, rmSync } from 'node:fs';
@@ -307,6 +311,33 @@ try { miners = JSON.parse(readFileSync(minersFile, 'utf8')).miners; } catch { di
 for (const m of miners) {
   if (!/^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') || !/^https:\/\/[a-z0-9.-]+$/i.test(m.endpoint || '') || !/^[a-z0-9./_-]+$/i.test(m.model || ''))
     die(`bad entry in ${minersFile}: ${JSON.stringify(m)}`);
+}
+const validMiner = (m) => /^5[1-9A-HJ-NP-Za-km-z]{47}$/.test(m.address || '') && /^https:\/\/[a-z0-9.-]+$/i.test(m.endpoint || '') && /^[a-z0-9./_-]+$/i.test(m.model || '');
+const CATALOG = flag('--no-catalog') ? '' : (process.env.FLOP_SPEND_CATALOG ?? 'https://flop-catalog.firstset.xyz/v1/snapshot.json');
+const CATALOG_MAX = Number(process.env.FLOP_SPEND_CATALOG_MAX || 15);
+async function catalogMiners() {
+  // Third-party data: every field is re-validated, and nothing from it is trusted beyond picking candidates.
+  const snap = await (await fetch(CATALOG, { signal: AbortSignal.timeout(30_000) })).json();
+  const out = [];
+  for (const c of snap?.miners || []) {
+    const ep = (c.endpoints || []).find((e) => e?.status === 'ok' && /^https:\/\/[a-z0-9.-]+$/i.test(e.origin || ''));
+    const r = c.reliability || {}, settledN = Number(r.settled || 0), expired = Number(r.forceOpenExpired || 0);
+    let min; try { min = Number(BigInt(c.minEscrow || '0')) / 1e18; } catch { continue; }
+    const m = { name: ep ? new URL(ep.origin).hostname : '', model: c.model, address: c.account, endpoint: ep?.origin, fail: settledN + expired ? expired / (settledN + expired) : 1, settledN, min };
+    if (c.status !== 'ok' || c.active !== true || !ep || !validMiner(m)) continue;
+    if (Number(c.uptime?.ready24h || 0) < 0.8 || settledN < 50 || m.fail > 0.15 || min > MAX_FLOP) continue;
+    out.push(m);
+  }
+  return out.sort((a, b) => a.fail - b.fail || b.settledN - a.settledN).slice(0, CATALOG_MAX)
+    .map(({ name, model, address, endpoint }) => ({ name, model, address, endpoint, catalog: true }));
+}
+if (CATALOG && !opt('--only', '')) {
+  try {
+    const known = new Set(miners.map((m) => m.address));
+    const extra = (await catalogMiners()).filter((m) => !known.has(m.address) && !exclude.has(m.address));
+    miners = [...miners, ...extra];
+    log(`catalog: +${extra.length} miners from ${new URL(CATALOG).hostname} (best ${CATALOG_MAX} that pass its uptime, settlement and price bars)`);
+  } catch (e) { log(`catalog unreachable (${e.message}); using ${minersFile} only`); }
 }
 miners = miners.filter((m) => !exclude.has(m.address));
 const ONLY = opt('--only', '');
