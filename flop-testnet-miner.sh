@@ -45,7 +45,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.13
+VERSION=0.2.14
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261128
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261128/$PACK_NAME.tar.gz
@@ -54,8 +54,9 @@ GENESIS=0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800
 RPC_PUBLIC=wss://testnet.flop.network
 # Your own RPC node (wss://, e.g. rpc-node/flop-rpc-node.sh) replaces the public one once `rpc <url>` saved it in
 # $T/rpc.url. The keepalive falls back to the public RPC when it stops answering, and back when it answers again.
-rpc_configured() { local u=""; [ -r "$T/rpc.url" ] && u=$(head -n 1 "$T/rpc.url"); if [[ "$u" == wss://* ]]; then echo "$u"; else echo "$RPC_PUBLIC"; fi; }
-RPC=$(rpc_configured)
+# ($T is root-only, hence sudo; resolved just before a command runs, so `version` never asks for a password.)
+rpc_configured() { local u; u=$(sudo cat "$T/rpc.url" 2>/dev/null | head -n 1 || true); if [[ "$u" == wss://* ]]; then echo "$u"; else echo "$RPC_PUBLIC"; fi; }
+RPC=$RPC_PUBLIC
 FAUCET=https://faucet.flop.network
 GATEWAY=https://gateway.testnet.flop.network
 EXPLORER=https://testnet.flopscan.io
@@ -784,6 +785,7 @@ esac
 # At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
 if [ "$1" = keepalive ]; then for _ in $(seq 1 24); do sudo docker info >/dev/null 2>&1 && break; sleep 5; done; fi
 need_docker
+RPC=$(rpc_configured)
 case "$1" in
   setup)    cmd_setup ;;
   tunnel)   cmd_tunnel ;;
