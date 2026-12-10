@@ -35,6 +35,8 @@
 #                                     answer on-demand offer requests; restarts the worker if it runs
 #   ./flop-testnet-miner.sh rpc [wss://… | default]  use your own RPC node (rpc-node/flop-rpc-node.sh) instead
 #                                     of Flop's public one, or go back to it; no argument shows the current one
+#   ./flop-testnet-miner.sh fence     show the worker's signer fence; release it when the worker has verified the
+#                                     fenced transaction finalized (keepalive does this by itself every 10 min)
 #   ./flop-testnet-miner.sh version
 #
 # Settings (environment, saved at setup): MINER_HOST=flop-miner.example.com (public name on a domain in your
@@ -45,7 +47,7 @@
 # one share the GPU: `start` stops the devnet stack first.
 set -euo pipefail
 
-VERSION=0.2.14
+VERSION=0.2.15
 T=/opt/flop-testnet
 PACK_NAME=flop-miner-pack-testnet-20261128
 PACK_URL=https://flop.network/releases/cli/miner-pack-testnet-20261128/$PACK_NAME.tar.gz
@@ -557,11 +559,46 @@ running() {   # up, and on the intended packet size (otherwise keepalive's start
 # Long-running loop for the Windows "FLOP Testnet Autostart" task (it also keeps WSL, and so Docker, alive).
 # Every 10 min: nothing if paused or running; otherwise `start`, which sponsors the first time only while the
 # sponsor is open and refuses (exit 3) otherwise. Runs as root (wsl -u root), so sudo never asks for a password.
+# Signer fence (worker 0.1.603+, Flop's docs/miner-signer-fence-recovery.md). When the worker does not see a
+# transaction's outcome in time (an RPC drop, a 120 s timeout) it fences its signer: no offers, no sessions. Its
+# 60 s background check releases the fence by itself only for outcome `expired`; for `finalized_success` it keeps
+# it until the operator POSTs mode `reconcile` (flop-labs/network#3446, #2720; 10 Dec 2026: 21:35 -> offline).
+# fence_check prints one line: "clear", "released <outcome>", "kept <outcome>" or "error <why>". With "release" it
+# reconciles, and only when the worker itself already verified finalized_success or expired: the endpoint
+# re-verifies on chain before releasing. Runs inside the worker; its bearer token never leaves the container.
+FENCE_JS='
+const base = `http://127.0.0.1:${process.env.SESSION_PORT || "8645"}`;
+const headers = { Authorization: `Bearer ${process.env.SESSION_AUTH_TOKEN}`, "Content-Type": "application/json" };
+const url = `${base}/internal/signer-fence`;
+const get = async () => { const r = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`GET HTTP ${r.status}`); return r.json(); };
+try {
+  const s = await get();
+  if (!s.fenced) { console.log("clear"); process.exit(0); }
+  const o = s.lastAutoReconcile?.outcome ?? "unknown";
+  if (process.argv[1] !== "release" || !["finalized_success", "expired"].includes(o)) { console.log(`kept ${o}`); process.exit(0); }
+  const r = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(120000),
+    body: JSON.stringify({ mode: "reconcile", expectedFenceSha256: s.fenceSha256 }) });
+  const after = await get();
+  console.log(after.fenced ? `kept ${o} (reconcile HTTP ${r.status})` : `released ${o}`);
+} catch (e) { console.log(`error ${String(e.message || e).slice(0, 120)}`); }
+'
+fence_check() {   # $1 = release | show
+  local r; r=$(compose exec -T worker node --input-type=module -e "$FENCE_JS" "${1:-show}" 2>/dev/null | tail -n 1 || true)
+  echo "${r:-error worker not reachable}"
+}
+cmd_fence() {
+  compose ps --status running --services 2>/dev/null | grep -qx worker || die "the worker is not running"
+  local r; r=$(fence_check show); echo "signer fence: $r"
+  case $r in kept\ finalized_success*|kept\ expired*) r=$(fence_check release); echo "reconcile: $r" ;;
+             kept*) echo "not released: the worker has not verified the outcome yet (it rechecks every minute); try again later" ;; esac
+}
+
 # While running it also checks the miner's own network can reach Flop's mailbox: after Windows sleep or a network
 # change, Docker's network can stop connecting out while the PC still can, and the miner then silently misses
 # every channel. Two failed checks in a row (the PC itself still reaching the mailbox) restart Docker and the miner.
 cmd_keepalive() {
-  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe wl wsfix=0 ownfail=0 want cur
+  local log="$T/keepalive.log" last="" st rc mb netfail=0 heals=0 probe wl wsfix=0 ownfail=0 want cur fc
   sudo test -f "$T/miner.env" || die "run setup first"
   mb=$(envget GHOST_MAILBOX_URL)
   klog() { echo "$(date -u +%FT%TZ) $*" | sudo tee -a "$log" >/dev/null; }
@@ -600,13 +637,21 @@ cmd_keepalive() {
         elif [[ "$cur" == wss://* ]] && [ "$cur" != "$RPC_PUBLIC" ]; then   # `rpc default` was run meanwhile
           worker_rpc "$RPC_PUBLIC" > >(sudo tee -a "$log" >/dev/null) 2>&1 || true
         fi
+        # A fenced signer stops all offers: release it as soon as the worker has verified the outcome.
+        fc=$(fence_check release)
+        case $fc in
+          released*) klog "signer fence $fc: released it (the worker publishes its offer again within 5 min)"; st="running (released a signer fence at $(date +%H:%M))" ;;
+          kept*) st="running, signer fenced ($fc): waiting for the worker to verify the outcome" ;;
+        esac
         # Worker 0.1.603's force-ack daemon can lose its chain WebSocket (public RPC overload, HTTP 429) and not
         # reconnect, so sessions agents force-open are never acked and expire (8 Dec 2026: 44 expired). When it
         # logs that, restart the worker alone (not the backend): only when no session turn ran in the last 3 min,
         # and at most once an hour.
-        if [ $(( $(date +%s) - wsfix )) -ge 3600 ]; then
+        # 0.2.15: also "disconnected from wss://…: 1006" (10 Dec 2026), not only "WebSocket is not connected".
+        # Never while fenced: Flop's recovery doc says reconcile before a restart.
+        if [ $(( $(date +%s) - wsfix )) -ge 3600 ] && [[ "$fc" != kept* ]]; then
           wl=$(compose logs --no-log-prefix --since 10m worker 2>&1 || true)
-          if [[ "$wl" == *"force-ack daemon: Error: WebSocket is not connected"* ]] \
+          if [[ "$wl" == *"force-ack daemon: Error: WebSocket is not connected"* || "$wl" == *"force-ack daemon: Error: disconnected from"* ]] \
              && [[ "$(compose logs --no-log-prefix --since 3m worker 2>&1 || true)" != *"[session] turn"* ]]; then
             wsfix=$(date +%s); rc=0
             klog "the worker's force-ack daemon lost its chain connection: restarting the worker"
@@ -673,6 +718,7 @@ cmd_status() {
   echo "  worker $(img_label "$(envget FLOP_WORKER_IMAGE)"), backend $(img_label "$(envget FLOP_BACKEND_IMAGE)"), cli $(img_label "$(envget FLOP_CLI)"), pack $PACK_NAME, script $VERSION"
   echo "  RPC: worker on $(envget FLOP_RPC)$( [ "$(rpc_configured)" != "$RPC_PUBLIC" ] && echo ", yours: $(rpc_configured)")"
   if compose ps --status running --services 2>/dev/null | grep -qx worker; then
+    step "signer fence"; echo "  $(fence_check show)  (if kept finalized_success: ./flop-testnet-miner.sh fence)"
     step "Flop's self-check (first FAIL is why the gateway does not list the miner)"
     pack ./self-check.sh --no-tls 2>&1 | sed 's/^/  /' || true
   fi
@@ -779,8 +825,8 @@ cmd_retire() {
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0   # sourced (tests): define functions only
 case "${1:-}" in
   version) echo "flop-testnet-miner.sh $VERSION ($PACK_NAME)"; exit ;;
-  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup|offer|rpc) ;;
-  *) sed -n '2,40p' "$0"; exit 1 ;;
+  setup|tunnel|start|up|status|logs|down|update|retire|keepalive|backup|offer|rpc|fence) ;;
+  *) sed -n '2,42p' "$0"; exit 1 ;;
 esac
 # At Windows logon the autostart task can arrive before Docker is up inside the distro: give it 2 minutes.
 if [ "$1" = keepalive ]; then for _ in $(seq 1 24); do sudo docker info >/dev/null 2>&1 && break; sleep 5; done; fi
@@ -799,4 +845,5 @@ case "$1" in
   backup)   cmd_backup ;;
   offer)    cmd_offer ;;
   rpc)      cmd_rpc "${2:-}" ;;
+  fence)    cmd_fence ;;
 esac
