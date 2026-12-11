@@ -94,3 +94,19 @@ What worked for the author's seat (#854, Dec 2026), following the bundle's `JOIN
 4. **Never fund or register the account yourself**: a self-funded `validators.register` locks it out of the sponsored path. When Flop approves, run the bundled `sponsor-request.mjs` with `-e DRY_RUN=1` first, then once without it. If it is refused, don't retry; post the output.
 5. The join then sets the session keys, announces the DA endpoint and reaches `ready_for_promotion` within minutes. Post `jq '{phase, failedStep, errorClass}' .join-status.json`. Promotion into the active set follows in batches.
 6. Back up `account.json`, `.env`, `.join-request.json`, `.validator-join.json`, the volume's `node_key.dat` and `chains/flop_testnet/keystore` (encrypted, off the server). Then `docker volume rm flop-testnet-data`.
+
+## Stall watchdog (optional)
+
+Node v0.1.577 (bundle `0.5.0-testnet.4`) can stop importing blocks while the process stays up and keeps its peers ([flop-labs/network#2826](https://github.com/flop-labs/network/issues/2826)); only a `docker restart` of the node container clears it. The author's seat sat 47 hours at #1,173,358 from 9 Dec 2026, unnoticed, after a burst of reorgs left it holding finality proofs for blocks it didn't have (`Aleph proof target … is unavailable`).
+
+[`flop-validator-watchdog.sh`](flop-validator-watchdog.sh) checks every 5 minutes against a synced reference node on the same host (default `http://127.0.0.1:9945`, the [own RPC node](../rpc-node/flop-rpc-node.sh)). It restarts the node container only when the validator is more than 300 blocks under the reference head **and** its best block hasn't moved for 15 minutes **and** the container has been up 20 minutes **and** the last restart is an hour ago. A chain-wide halt or a down reference node never triggers it, and it touches nothing but `docker restart` of that one container.
+
+```bash
+curl -fsSLo flop-validator-watchdog.sh https://raw.githubusercontent.com/Makabeez/flop-pc-miner/main/validator/flop-validator-watchdog.sh
+sudo bash flop-validator-watchdog.sh install     # systemd timer, every 5 min
+flop-validator-watchdog.sh status                # last round and recent restarts
+```
+
+Thresholds: `REF_RPC`, `BEHIND`, `STUCK_MIN`, `GRACE_MIN`, `COOLDOWN_MIN` (set them on the `install` line). Actions go to `/var/log/flop-validator-watchdog.log`.
+
+Upgrading the node image is a separate question: CLI 0.11.2 says new validators use bundle `0.5.0-testnet.5` (node v0.1.673) while existing validator directories keep their original pins.
