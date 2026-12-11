@@ -16,7 +16,7 @@
 # A chain-wide halt (reference stuck too) or a down reference node never triggers a restart. It touches
 # nothing but `docker restart` of the node container: no keys, no volumes, no join directory.
 set -euo pipefail
-VERSION=0.1.0
+VERSION=0.1.1
 REF_RPC=${REF_RPC:-http://127.0.0.1:9945}
 BEHIND=${BEHIND:-300}
 STUCK_MIN=${STUCK_MIN:-15}
@@ -24,7 +24,8 @@ GRACE_MIN=${GRACE_MIN:-20}
 COOLDOWN_MIN=${COOLDOWN_MIN:-60}
 STATE_DIR=${STATE_DIR:-/var/lib/flop-validator-watchdog}
 LOG=${LOG:-/var/log/flop-validator-watchdog.log}
-NAME_RE=${NAME_RE:-'^flop-public-testnet-validator-.+-validator-[0-9]+$'}
+# The node container only: flop-public-testnet-validator-<hex>-validator-N, never …-da-validator-N or …-da-ingress-N.
+NAME_RE=${NAME_RE:-'^flop-public-testnet-validator-[0-9a-f]+-validator-[0-9]+$'}
 
 now() { date +%s; }
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -104,8 +105,7 @@ EOF
 [Unit]
 Description=FLOP validator stall watchdog every 5 minutes
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=5min
+OnCalendar=*:0/5
 AccuracySec=30s
 [Install]
 WantedBy=timers.target
